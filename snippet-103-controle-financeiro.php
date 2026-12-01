@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 15:48:27
+ * Modificado em: 2026-12-01 16:38:43
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -625,9 +625,24 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     if ( ! empty( $busca ) ) {
         $busca_limpa = ltrim( trim( $busca ), '#' );
         if ( is_numeric( $busca_limpa ) ) {
-            $where_sql .= " AND (o.id = %d OR EXISTS (SELECT 1 FROM {$tabela_ordermeta} om_num WHERE om_num.order_id = o.id AND om_num.meta_key = '_order_number' AND om_num.meta_value = %s)) ";
-            $params[]   = intval( $busca_limpa );
-            $params[]   = (string) $busca_limpa;
+            $ids_busca   = array( intval( $busca_limpa ) );
+            $ids_por_num = $wpdb->get_col(
+                $wpdb->prepare(
+                    "SELECT DISTINCT order_id FROM {$tabela_ordermeta} WHERE meta_key = '_order_number' AND meta_value = %s",
+                    (string) $busca_limpa
+                )
+            );
+            if ( ! empty( $ids_por_num ) ) {
+                $ids_busca = array_values( array_unique( array_merge( $ids_busca, array_map( 'intval', $ids_por_num ) ) ) );
+            }
+            if ( count( $ids_busca ) === 1 ) {
+                $where_sql .= " AND o.id = %d ";
+                $params[]   = $ids_busca[0];
+            } else {
+                $placeholders = implode( ',', array_fill( 0, count( $ids_busca ), '%d' ) );
+                $where_sql   .= " AND o.id IN ({$placeholders}) ";
+                $params       = array_merge( $params, $ids_busca );
+            }
         } else {
             $tabela_addr = "{$wpdb->prefix}wc_order_addresses";
             $join_sql   .= " LEFT JOIN {$tabela_meta} pm_cli ON (o.id = pm_cli.post_id AND pm_cli.meta_key = '_cliente_manual') ";
