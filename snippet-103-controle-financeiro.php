@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 15:07:46
+ * Modificado em: 2026-12-01 15:48:27
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2115,9 +2115,18 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Ao registrar uma Devolução / Cancelamento de Item, é obrigatório informar qual item foi devolvido ou o motivo.</p></div></div>';
                     return;
                 }
+                $pgs_antes_validacao  = listar_pagamentos_de_pedido_diaadia( $pedido_id );
+                $pago_antes_validacao = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_antes_validacao ) );
+                $saldo_antes_valid    = max( 0.0, (float) $pedido->get_total() - $pago_antes_validacao );
+
                 $base_max_abatimento = (float) $pedido->get_total() + $add_mercadoria_loja + $add_frete;
                 if ( ( $descontos_venda + $devolucao_itens ) > $base_max_abatimento + 0.01 ) {
                     echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> A soma de Desconto e Devolução não pode ultrapassar o valor total do pedido.</p></div></div>';
+                    return;
+                }
+                $max_desconto_comercial = max( 0.0, $saldo_antes_valid + $add_mercadoria_loja + $add_frete - $devolucao_itens );
+                if ( $descontos_venda > $max_desconto_comercial + 0.01 ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> O Desconto Comercial (R$ ' . number_format( $descontos_venda, 2, ',', '.' ) . ') não pode ultrapassar o saldo devedor restante (R$ ' . number_format( $max_desconto_comercial, 2, ',', '.' ) . '). Para reduzir um pedido abaixo do sinal já pago, utilize o campo <em>Devolução / Item Cancelado</em>.</p></div></div>';
                     return;
                 }
 
@@ -2202,7 +2211,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
 
                 // CENÁRIO P1-5: Se o cliente já havia pago um sinal maior que o novo total do pedido (devido a devoluções de itens),
                 // ajusta as parcelas existentes para o teto do novo total do pedido e registra o estorno/devolução de dinheiro ao cliente.
-                if ( $pago_antes_acerto > $total_a_pagar_final + 0.005 ) {
+                if ( $devolucao_itens > 0 && $pago_antes_acerto > $total_a_pagar_final + 0.005 ) {
                     $diferenca_estornar = round( $pago_antes_acerto - $total_a_pagar_final, 2 );
                     $alocar_restante    = $total_a_pagar_final;
 
@@ -2439,7 +2448,16 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
         }
     }
 
-    $saldo_devedor = $valor_total_pedidos - $total_ja_pago;
+    $saldo_devedor   = $valor_total_pedidos - $total_ja_pago;
+    $frete_existente = 0.0;
+    foreach ( $pedidos_obj as $p_frete ) {
+        $frete_existente += (float) $p_frete->get_shipping_total();
+        foreach ( $p_frete->get_fees() as $fee_item ) {
+            if ( stripos( $fee_item->get_name(), 'Frete Adicional' ) === 0 && (float) $fee_item->get_total() > 0 ) {
+                $frete_existente += (float) $fee_item->get_total();
+            }
+        }
+    }
     ?>
     <div class="wrap">
         <h1>Acerto Financeiro (Múltiplas Formas de Pagamento e Desconto)</h1>
@@ -2768,6 +2786,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             if (!form) return;
 
             const saldoDevedorBase = <?php echo json_encode( (float) $saldo_devedor ); ?>;
+            const freteExistenteBase = <?php echo json_encode( (float) $frete_existente ); ?>;
             const totalPagarDisplay = document.getElementById('total-a-pagar-display');
             const totalRecebidoDisplay = document.getElementById('total-recebido-display');
             const saldoDisplay = document.getElementById('saldo-display');
@@ -2852,10 +2871,10 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     const vMLoja = elMLoja ? limparValorMoeda(elMLoja.value) : 0;
                     const vDev   = elDev ? limparValorMoeda(elDev.value) : 0;
 
-                    // Base de mercadoria (não aplica desconto sobre frete)
-                    const baseMercadoria = Math.max(0, saldoDevedorBase + vMLoja - vDev);
+                    // Base de mercadoria (não aplica desconto sobre frete atual nem frete de acertos anteriores)
+                    const baseMercadoria = Math.max(0, saldoDevedorBase - freteExistenteBase + vMLoja - vDev);
                     const desconto7      = Math.round(baseMercadoria * 0.07 * 100) / 100;
-                    const valorLiquido   = Math.max(0, Math.round((baseMercadoria - desconto7 + vFrete) * 100) / 100);
+                    const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete) * 100) / 100);
 
                     // Zera outras formas de pagamento para garantir pagamento exclusivo em Dinheiro
                     ['pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'].forEach(idForma => {
