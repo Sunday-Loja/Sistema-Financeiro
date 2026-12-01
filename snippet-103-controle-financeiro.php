@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 15:02:54
+ * Modificado em: 2026-12-01 15:07:46
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -548,7 +548,12 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     $paged       = max( 1, intval( $args['paged'] ?? ( $_GET['paged'] ?? 1 ) ) );
     $per_page    = intval( $args['per_page'] ?? 40 );
 
-    if ( ! empty( $busca ) && empty( $_GET['periodo'] ) && empty( $args['periodo'] ) ) {
+    $busca_num_check = ltrim( trim( $busca ), '#' );
+    if ( ! empty( $busca_num_check ) && is_numeric( $busca_num_check ) && $periodo !== 'custom' && empty( $args['periodo'] ) ) {
+        $periodo     = 'todos';
+        $data_inicio = '';
+        $data_fim    = '';
+    } elseif ( ! empty( $busca ) && empty( $_GET['periodo'] ) && empty( $args['periodo'] ) ) {
         $periodo = 'todos';
     }
 
