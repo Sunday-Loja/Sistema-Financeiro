@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 14:35:22
+ * Modificado em: 2026-12-01 15:02:54
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2052,6 +2052,8 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 $p_cancel->set_payment_method_title( '' );
                 $p_cancel->add_order_note( sprintf( '💸 ESTORNO DE SINAL (CANCELAMENTO TOTAL): Pagamento anterior de R$ %s (%s) estornado do caixa por %s.', number_format( $soma_estornada, 2, ',', '.' ), $resumo_estornado, $op_nome ) );
             }
+            delete_post_meta( $pid_cancel, '_motivo_desconto_venda' );
+            $p_cancel->delete_meta_data( '_motivo_desconto_venda' );
             update_post_meta( $pid_cancel, '_motivo_cancelamento_loja', $motivo_can );
             update_post_meta( $pid_cancel, '_devolucao_pendente_estoque', '1' );
             $p_cancel->update_meta_data( '_motivo_cancelamento_loja', $motivo_can );
