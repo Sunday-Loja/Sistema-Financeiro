@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-11-27 15:09:03
+ * Modificado em: 2026-12-01 14:16:26
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -470,12 +470,17 @@ function verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario ) {
     }
 
     $area_pedido          = get_post_meta( $pedido->get_id(), '_area_pedido', true );
+    $emails_permitidos_l3 = array( 'sundayacessory.pedrovicente@gmail.com', 'loja3.sunday@gmail.com' );
+    if ( empty( $area_pedido ) ) {
+        $cid_ped     = (int) $pedido->get_customer_id();
+        $email_ped   = strtolower( trim( (string) $pedido->get_billing_email() ) );
+        $area_pedido = ( in_array( $cid_ped, array( 6, 3572 ), true ) || in_array( $email_ped, $emails_permitidos_l3, true ) ) ? 'L3' : 'L1';
+    }
     $email_usuario        = strtolower( trim( $usuario->user_email ) );
     $roles_usuario        = array_map( 'strtolower', (array) $usuario->roles );
-    $emails_permitidos_l3 = array( 'sundayacessory.pedrovicente@gmail.com', 'loja3.sunday@gmail.com' );
 
     $pode_ver_l3 = ( $area_pedido === 'L3' && in_array( $email_usuario, $emails_permitidos_l3, true ) );
-    $pode_ver_l1 = ( ( $area_pedido === 'L1' || empty( $area_pedido ) ) && in_array( 'lojista', $roles_usuario, true ) && ! in_array( $email_usuario, $emails_permitidos_l3, true ) );
+    $pode_ver_l1 = ( $area_pedido === 'L1' && in_array( 'lojista', $roles_usuario, true ) && ! in_array( $email_usuario, $emails_permitidos_l3, true ) );
 
     return ( $pode_ver_l3 || $pode_ver_l1 );
 }
@@ -581,11 +586,12 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     }
 
     if ( ! empty( $filtro_area ) ) {
-        if ( ! $visao_global && $filtro_area === 'L1' ) {
-            $join_sql  .= " LEFT JOIN {$tabela_meta} pm_area ON (o.id = pm_area.post_id AND pm_area.meta_key = '_area_pedido') ";
-            $where_sql .= " AND (pm_area.meta_value = 'L1' OR pm_area.meta_value IS NULL OR pm_area.meta_value = '') ";
+        $join_sql .= " LEFT JOIN {$tabela_meta} pm_area ON (o.id = pm_area.post_id AND pm_area.meta_key = '_area_pedido') ";
+        if ( $filtro_area === 'L3' ) {
+            $where_sql .= " AND (pm_area.meta_value = 'L3' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id IN (6, 3572))) ";
+        } elseif ( $filtro_area === 'L1' ) {
+            $where_sql .= " AND (pm_area.meta_value = 'L1' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id NOT IN (6, 3572))) ";
         } else {
-            $join_sql  .= " INNER JOIN {$tabela_meta} pm_area ON (o.id = pm_area.post_id AND pm_area.meta_key = '_area_pedido') ";
             $where_sql .= " AND pm_area.meta_value = %s ";
             $params[]   = $filtro_area;
         }
