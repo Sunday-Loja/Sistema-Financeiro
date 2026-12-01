@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 14:16:26
+ * Modificado em: 2026-12-01 14:35:22
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -33,7 +33,27 @@ function limpar_valor_moeda_php( $valorFormatado ) {
 /**
  * 1. Registra o menu "Financeiro" para Administrador, Dono, Estoque e Lojista.
  */
+function sunday_usuario_pode_acessar_financeiro( $usuario = null ) {
+    if ( ! $usuario ) {
+        $usuario = wp_get_current_user();
+    }
+    if ( ! $usuario || empty( $usuario->roles ) ) {
+        return false;
+    }
+    $roles     = array_map( 'strtolower', (array) $usuario->roles );
+    $whitelist = array( 'administrator', 'dono', 'shop_manager', 'estoque', 'lojista' );
+    foreach ( $whitelist as $role_permitida ) {
+        if ( in_array( $role_permitida, $roles, true ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function adicionar_paginas_financeiro_menu_diaadia() {
+    if ( ! sunday_usuario_pode_acessar_financeiro() ) {
+        return;
+    }
     $permissao = 'edit_shop_orders';
 
     add_menu_page(
@@ -462,7 +482,7 @@ function sunday_processar_upload_comprovantes( $pedido_id, $field_name = 'compro
  * 9. Verifica se o usuário atual pode visualizar o pedido na fila do Financeiro.
  */
 function verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario ) {
-    if ( ! $pedido || ! $usuario ) {
+    if ( ! $pedido || ! $usuario || ! sunday_usuario_pode_acessar_financeiro( $usuario ) ) {
         return false;
     }
     if ( sunday_usuario_tem_visao_global_financeiro( $usuario ) ) {
