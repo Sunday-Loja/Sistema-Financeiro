@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-01 16:38:43
+ * Modificado em: 2026-12-02 09:37:06
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2997,11 +2997,22 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
 
                     const descCampo  = document.getElementById('descontos_venda');
                     const descMotivo = document.getElementById('motivo_desconto_venda');
-                    if (descCampo && limparValorMoeda(descCampo.value) > 0 && (!descMotivo || descMotivo.value.trim() === '')) {
+                    const vDescAcerto = descCampo ? limparValorMoeda(descCampo.value) : 0;
+                    if (vDescAcerto > 0 && (!descMotivo || descMotivo.value.trim() === '')) {
                         abrirAviso('🏷️ Motivo do Desconto Obrigatório', 'Para manter a transparência e a auditoria entre todos os setores, informe o <strong>Motivo do Desconto</strong> antes de prosseguir.', descMotivo);
                         return;
                     }
                     const devCampo  = document.getElementById('devolucao_itens');
+                    const elMLojaAcerto = document.getElementById('add_mercadoria_loja');
+                    const elFreteAcerto = document.getElementById('add_frete');
+                    const vMLojaAcerto  = elMLojaAcerto ? limparValorMoeda(elMLojaAcerto.value) : 0;
+                    const vFreteAcerto  = elFreteAcerto ? limparValorMoeda(elFreteAcerto.value) : 0;
+                    const vDevAcerto    = devCampo ? limparValorMoeda(devCampo.value) : 0;
+                    const maxDescAcerto = Math.max(0, Math.round((saldoDevedorBase + vMLojaAcerto + vFreteAcerto - vDevAcerto) * 100) / 100);
+                    if (vDescAcerto > maxDescAcerto + 0.005) {
+                        abrirAviso('🏷️ Desconto Acima do Limite', 'O <strong>Desconto Comercial</strong> (' + formatarMoedaDisplay(vDescAcerto) + ') não pode ultrapassar o saldo devedor restante (' + formatarMoedaDisplay(maxDescAcerto) + '). Para reduzir abaixo do sinal já pago, utilize o campo <em>Devolução / Item Cancelado</em>.', descCampo);
+                        return;
+                    }
                     const devMotivo = document.getElementById('motivo_devolucao_itens');
                     if (devCampo && limparValorMoeda(devCampo.value) > 0 && (!devMotivo || devMotivo.value.trim() === '')) {
                         abrirAviso('↩️ Motivo da Devolução Obrigatório', 'Informe qual <strong>peça foi devolvida</strong> ou o motivo do cancelamento para alertar a equipe do Estoque.', devMotivo);
@@ -3370,12 +3381,12 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 <div style="flex:1; min-width:300px;">
                     <h3>2. Formas de Pagamento Recebidas</h3>
                     <table class="form-table">
-                        <tr><th><label for="vd_dinheiro">💵 Dinheiro</label></th><td><input type="text" name="pagto_dinheiro" id="vd_dinheiro" value="0" class="vd-calc"></td></tr>
-                        <tr><th><label for="vd_credito">💳 Cartão de Crédito</label></th><td><input type="text" name="pagto_credito" id="vd_credito" value="0" class="vd-calc"></td></tr>
-                        <tr><th><label for="vd_debito">💳 Cartão de Débito</label></th><td><input type="text" name="pagto_debito" id="vd_debito" value="0" class="vd-calc"></td></tr>
-                        <tr><th><label for="vd_pix">💠 Pix</label></th><td><input type="text" name="pagto_pix" id="vd_pix" value="0" class="vd-calc"></td></tr>
-                        <tr><th><label for="vd_boleto">🧾 Boleto Bancário</label></th><td><input type="text" name="pagto_boleto" id="vd_boleto" value="0" class="vd-calc"></td></tr>
-                        <tr><th><label for="vd_deposito">🏦 Depósito Bancário</label></th><td><input type="text" name="pagto_deposito" id="vd_deposito" value="0" class="vd-calc"></td></tr>
+                        <tr><th><label for="vd_dinheiro">💵 Dinheiro</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_dinheiro" id="vd_dinheiro" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_dinheiro" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                        <tr><th><label for="vd_credito">💳 Cartão de Crédito</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_credito" id="vd_credito" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_credito" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                        <tr><th><label for="vd_debito">💳 Cartão de Débito</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_debito" id="vd_debito" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_debito" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                        <tr><th><label for="vd_pix">💠 Pix</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_pix" id="vd_pix" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_pix" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                        <tr><th><label for="vd_boleto">🧾 Boleto Bancário</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_boleto" id="vd_boleto" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_boleto" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                        <tr><th><label for="vd_deposito">🏦 Depósito Bancário</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_deposito" id="vd_deposito" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_deposito" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
                         <tr>
                             <th style="padding-left:20px;">Instituição (Depósito)</th>
                             <td>
@@ -3383,7 +3394,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                                 <label><input type="radio" name="pagto_deposito_inst" value="Itaú"> Itaú</label>
                             </td>
                         </tr>
-                        <tr><th><label for="vd_cheque">📄 Cheque</label></th><td><input type="text" name="pagto_cheque" id="vd_cheque" value="0" class="vd-calc"></td></tr>
+                        <tr><th><label for="vd_cheque">📄 Cheque</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_cheque" id="vd_cheque" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_cheque" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
                         <tr>
                             <th><label for="vd_comprovantes" style="color:#1d4ed8;">📎 Comprovante / Extrato</label></th>
                             <td>
@@ -3531,6 +3542,37 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             });
         }
 
+        // Atalho rápido: Botão = Saldo na Venda Direta
+        document.querySelectorAll('.btn-vd-preencher-saldo').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const targetId = this.getAttribute('data-target');
+                const targetEl = document.getElementById(targetId);
+                if (!targetEl) return;
+
+                const vMerc  = limpar(document.getElementById('valor_mercadoria_direta').value);
+                const vDesc  = limpar(document.getElementById('desconto_direta').value);
+                const vFrete = limpar(document.getElementById('frete_direta').value);
+                const totalPagar = Math.max(0, Math.round((vMerc - vDesc + vFrete) * 100) / 100);
+
+                const todosInputs = ['vd_dinheiro', 'vd_credito', 'vd_debito', 'vd_pix', 'vd_boleto', 'vd_deposito', 'vd_cheque'];
+                let somaOutros = 0;
+                todosInputs.forEach(id => {
+                    if (id !== targetId) {
+                        const el = document.getElementById(id);
+                        if (el) somaOutros += limpar(el.value);
+                    }
+                });
+
+                const saldoRestante = Math.max(0, Math.round((totalPagar - somaOutros) * 100) / 100);
+                targetEl.value = fmt(saldoRestante);
+                targetEl.style.borderColor = '#0284c7';
+                targetEl.style.boxShadow   = '0 0 0 2px rgba(2,132,199,0.25)';
+                setTimeout(() => { targetEl.style.borderColor = ''; targetEl.style.boxShadow = ''; }, 1200);
+
+                recalcular();
+            });
+        });
+
         // Modais padronizados da Venda Direta
         const vdModal    = document.getElementById('sunday-modal-vd-confirm');
         const vdAviso    = document.getElementById('sunday-modal-vd-aviso');
@@ -3570,6 +3612,13 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             const vDesc = limpar(elDesc.value);
             if (vDesc > 0 && !elMot.value.trim()) {
                 abrirAviso('🏷️ Motivo do Desconto Obrigatório', 'Para manter a auditoria entre os setores, informe o <strong>Motivo do Desconto</strong> antes de prosseguir.', elMot);
+                return;
+            }
+            const vMercVd   = limpar(elMerc.value);
+            const vFretVd   = limpar(document.getElementById('frete_direta').value);
+            const maxDescVd = Math.max(0, Math.round((vMercVd + vFretVd) * 100) / 100);
+            if (vDesc > maxDescVd + 0.005) {
+                abrirAviso('🏷️ Desconto Acima do Limite', 'O <strong>Desconto</strong> (' + fmt(vDesc) + ') não pode ultrapassar o valor total da venda (' + fmt(maxDescVd) + ').', elDesc);
                 return;
             }
             const vDep  = limpar(document.getElementById('vd_deposito').value);
