@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-02 09:37:06
+ * Modificado em: 2026-12-02 09:50:56
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1429,7 +1429,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         .btn-export-excel:hover { background:#166534 !important; }
         .btn-export-pdf { background:#b91c1c !important; border-color:#b91c1c !important; color:#fff !important; font-weight:600 !important; }
         .btn-export-pdf:hover { background:#991b1b !important; }
-        .sunday-kpi-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin:14px 0; }
+        .sunday-kpi-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin:14px 0; }
         .sunday-kpi-card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px; box-shadow:0 1px 3px rgba(0,0,0,0.04); position:relative; overflow:hidden; }
         .sunday-kpi-card::before { content:''; position:absolute; left:0; top:0; bottom:0; width:4px; }
         .sunday-kpi-card.blue::before { background:#0284c7; }
@@ -1511,23 +1511,24 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 <input type="hidden" name="page" value="financeiro-loja">
                 <input type="hidden" name="periodo" id="input_periodo" value="<?php echo esc_attr( $periodo ); ?>">
 
+                <?php $url_chips_limpa = remove_query_arg( array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export' ) ); ?>
                 <div class="sunday-fin-row" style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #f1f5f9;">
                     <div class="sunday-fin-chips">
                         <strong style="margin-right:4px; color:#0f172a;">📅 Período Rápido:</strong>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'hoje', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ) ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'hoje' ? 'active' : ''; ?>">Hoje</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => '7d', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ) ) ); ?>" class="sunday-fin-chip <?php echo $periodo === '7d' ? 'active' : ''; ?>">Últimos 7 dias</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => '30d', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ) ) ); ?>" class="sunday-fin-chip <?php echo $periodo === '30d' ? 'active' : ''; ?>">Últimos 30 dias</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'mes', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ) ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'mes' ? 'active' : ''; ?>">Este Mês</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'todos', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ) ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'todos' ? 'active' : ''; ?>">Histórico Completo</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'hoje', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'hoje' ? 'active' : ''; ?>">Hoje</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => '7d', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $periodo === '7d' ? 'active' : ''; ?>">Últimos 7 dias</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => '30d', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $periodo === '30d' ? 'active' : ''; ?>">Últimos 30 dias</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'mes', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'mes' ? 'active' : ''; ?>">Este Mês</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'periodo' => 'todos', 'paged' => 1, 'data_inicio' => false, 'data_fim' => false ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $periodo === 'todos' ? 'active' : ''; ?>">Histórico Completo</a>
                     </div>
 
                     <?php if ( $visao_global ) : ?>
                     <div class="sunday-fin-chips">
                         <strong style="margin-right:4px; color:#0f172a;">🏪 Loja / Área:</strong>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => '', 'paged' => 1 ) ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === '' ? 'active' : ''; ?>">Todas</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L1', 'paged' => 1 ) ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L1' ? 'active' : ''; ?>">L1 (Loja 1)</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L3', 'paged' => 1 ) ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L3' ? 'active' : ''; ?>">L3 (Loja 3)</a>
-                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L2', 'paged' => 1 ) ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L2' ? 'active' : ''; ?>">L2 (Representantes)</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => '', 'paged' => 1 ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === '' ? 'active' : ''; ?>">Todas</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L1', 'paged' => 1 ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L1' ? 'active' : ''; ?>">L1 (Loja 1)</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L3', 'paged' => 1 ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L3' ? 'active' : ''; ?>">L3 (Loja 3)</a>
+                        <a href="<?php echo esc_url( add_query_arg( array( 'filtro_area' => 'L2', 'paged' => 1 ), $url_chips_limpa ) ); ?>" class="sunday-fin-chip <?php echo $filtro_area === 'L2' ? 'active' : ''; ?>">L2 (Representantes)</a>
                     </div>
                     <?php endif; ?>
                 </div>
@@ -4000,8 +4001,16 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             document.getElementById('ret-liquido').innerText = fmt(liquido);
             document.getElementById('ret-total-pago').innerText = fmt(pago);
             const elS = document.getElementById('ret-saldo');
-            elS.innerText = fmt(saldo);
-            elS.style.color = saldo < -0.01 ? '#b91c1c' : (saldo > 0.01 ? '#1d4ed8' : '#15803d');
+            if (saldo < -0.01) {
+                elS.innerText = 'Falta receber: ' + fmt(Math.abs(saldo));
+                elS.style.color = '#b91c1c';
+            } else if (saldo > 0.01) {
+                elS.innerText = 'Troco / Excedente: ' + fmt(saldo);
+                elS.style.color = '#1d4ed8';
+            } else {
+                elS.innerText = 'Quitado (' + fmt(0) + ')';
+                elS.style.color = '#15803d';
+            }
         }
         campos.forEach(c => {
             fmtInput(c);
