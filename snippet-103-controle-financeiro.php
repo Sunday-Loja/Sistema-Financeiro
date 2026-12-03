@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-02 09:50:56
+ * Modificado em: 2026-12-03 10:13:09
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2030,6 +2030,152 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
 }
 
 /**
+ * 13-B. Helpers de identificação de mesmo cliente e rateio exato de desconto em lote.
+ */
+function sunday_identificar_cliente_pedido_lote( $pedido ) {
+    if ( ! $pedido || ! is_a( $pedido, 'WC_Order' ) ) {
+        return array( 'key' => '', 'label' => 'Pedido inválido', 'source' => 'none' );
+    }
+    $pid            = $pedido->get_id();
+    $cliente_manual = get_post_meta( $pid, '_cliente_manual', true );
+    if ( $cliente_manual === '' ) {
+        $cliente_manual = $pedido->get_meta( '_cliente_manual' );
+    }
+    $cliente_manual = trim( preg_replace( '/\s+/', ' ', (string) $cliente_manual ) );
+    if ( $cliente_manual !== '' ) {
+        $norm = mb_strtolower( remove_accents( $cliente_manual ), 'UTF-8' );
+        return array( 'key' => 'manual:' . $norm, 'label' => $cliente_manual, 'source' => 'manual' );
+    }
+
+    $customer_id      = (int) $pedido->get_customer_id();
+    $contas_internas  = array( 1, 3, 4, 5, 6, 3572, 4398, 4519, 4542 );
+    $eh_conta_interna = ( $customer_id > 0 ) && (
+        in_array( $customer_id, $contas_internas, true )
+        || user_can( $customer_id, 'ver_financeiro_loja' )
+        || user_can( $customer_id, 'manage_woocommerce' )
+    );
+
+    $billing_name = trim( preg_replace( '/\s+/', ' ', (string) $pedido->get_formatted_billing_full_name() ) );
+    if ( $customer_id > 0 && ! $eh_conta_interna ) {
+        return array(
+            'key'    => 'cust:' . $customer_id,
+            'label'  => ( $billing_name !== '' ? $billing_name : 'Cliente #' . $customer_id ),
+            'source' => 'customer_id',
+        );
+    }
+
+    if ( $billing_name !== '' ) {
+        $norm = mb_strtolower( remove_accents( $billing_name ), 'UTF-8' );
+        return array( 'key' => 'billing:' . $norm, 'label' => $billing_name, 'source' => 'billing' );
+    }
+
+    return array( 'key' => '', 'label' => 'Sem cliente identificado', 'source' => 'none' );
+}
+
+function sunday_verificar_mesmo_cliente_lote( $pedidos_obj ) {
+    if ( empty( $pedidos_obj ) || count( $pedidos_obj ) <= 1 ) {
+        $lbl = '';
+        if ( ! empty( $pedidos_obj ) ) {
+            $info = sunday_identificar_cliente_pedido_lote( reset( $pedidos_obj ) );
+            $lbl  = $info['label'];
+        }
+        return array( 'mesmo_cliente' => true, 'cliente_label' => $lbl, 'motivo_bloqueio' => '' );
+    }
+
+    $chaves = array();
+    $labels = array();
+    foreach ( $pedidos_obj as $p ) {
+        $info = sunday_identificar_cliente_pedido_lote( $p );
+        if ( empty( $info['key'] ) ) {
+            return array(
+                'mesmo_cliente'   => false,
+                'cliente_label'   => '',
+                'motivo_bloqueio' => sprintf( 'Pedido #%s não possui cliente identificado.', $p->get_order_number() ),
+            );
+        }
+        $chaves[ $info['key'] ] = true;
+        $labels[ $info['key'] ] = $info['label'];
+    }
+
+    if ( count( $chaves ) > 1 ) {
+        return array(
+            'mesmo_cliente'   => false,
+            'cliente_label'   => implode( ' / ', array_values( $labels ) ),
+            'motivo_bloqueio' => 'Clientes diferentes selecionados (' . implode( ' vs ', array_values( $labels ) ) . ').',
+        );
+    }
+
+    $primeiro_label = reset( $labels );
+    return array( 'mesmo_cliente' => true, 'cliente_label' => $primeiro_label, 'motivo_bloqueio' => '' );
+}
+
+function sunday_ratear_desconto_lote( $saldos_por_id, $desconto_total ) {
+    $resultado = array();
+    foreach ( $saldos_por_id as $pid => $s ) {
+        $resultado[ $pid ] = 0.0;
+    }
+
+    $desconto_cents = (int) round( max( 0.0, (float) $desconto_total ) * 100 );
+    if ( $desconto_cents <= 0 || empty( $saldos_por_id ) ) {
+        return $resultado;
+    }
+
+    $saldos_cents = array();
+    $soma_cents   = 0;
+    foreach ( $saldos_por_id as $pid => $s ) {
+        $sc                  = max( 0, (int) round( (float) $s * 100 ) );
+        $saldos_cents[ $pid ] = $sc;
+        $soma_cents         += $sc;
+    }
+
+    if ( $soma_cents <= 0 ) {
+        return $resultado;
+    }
+
+    if ( $desconto_cents > $soma_cents ) {
+        $desconto_cents = $soma_cents;
+    }
+
+    $aloc_cents = array();
+    $soma_aloc  = 0;
+    foreach ( $saldos_cents as $pid => $sc ) {
+        if ( $sc <= 0 ) {
+            $aloc_cents[ $pid ] = 0;
+            continue;
+        }
+        $parte              = (int) floor( ( $desconto_cents * $sc ) / $soma_cents );
+        $parte              = min( $parte, $sc );
+        $aloc_cents[ $pid ] = $parte;
+        $soma_aloc         += $parte;
+    }
+
+    $restante = $desconto_cents - $soma_aloc;
+    if ( $restante > 0 ) {
+        $pids_rev = array_reverse( array_keys( $saldos_cents ) );
+        while ( $restante > 0 ) {
+            $progresso = false;
+            foreach ( $pids_rev as $pid ) {
+                if ( $restante <= 0 ) {
+                    break;
+                }
+                if ( $aloc_cents[ $pid ] < $saldos_cents[ $pid ] ) {
+                    $aloc_cents[ $pid ]++;
+                    $restante--;
+                    $progresso = true;
+                }
+            }
+            if ( ! $progresso ) {
+                break;
+            }
+        }
+    }
+
+    foreach ( $aloc_cents as $pid => $c ) {
+        $resultado[ $pid ] = round( $c / 100, 2 );
+    }
+    return $resultado;
+}
+/**
  * 14. Renderiza e processa a página de Acerto Financeiro (Múltiplos Pagamentos + Desconto + Frete).
  */
 function renderizar_pagina_acerto_financeiro_diaadia() {
@@ -2325,14 +2471,52 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 'Cheque'   => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
             );
             $total_pago_agora = array_sum( array_values( $pagamentos_recebidos_agora ) );
-            if ( $total_pago_agora <= 0.005 ) {
-                echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Para realizar o acerto em lote, informe pelo menos uma forma de pagamento com valor maior que R$ 0,00.</p></div></div>';
-                return;
-            }
 
             $instituicao_deposito = sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) );
             if ( $pagamentos_recebidos_agora['Depósito'] > 0 && empty( $instituicao_deposito ) ) {
                 echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Se o valor do Depósito for maior que zero, você deve selecionar Bradesco ou Itaú como instituição.</p></div></div>';
+                return;
+            }
+
+            $pedidos_validos = array();
+            $saldos_lote     = array();
+            $saldo_total_lote = 0.0;
+            foreach ( $pedido_ids as $pid ) {
+                $p_obj = wc_get_order( $pid );
+                if ( $p_obj ) {
+                    $pedidos_validos[]   = $p_obj;
+                    $pgs_ant             = listar_pagamentos_de_pedido_diaadia( $pid );
+                    $pago_ant            = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_ant ) );
+                    $s_ped               = max( 0.0, round( (float) $p_obj->get_total() - $pago_ant, 2 ) );
+                    $saldos_lote[ $pid ] = $s_ped;
+                    $saldo_total_lote    = round( $saldo_total_lote + $s_ped, 2 );
+                }
+            }
+
+            $desconto_lote        = limpar_valor_moeda_php( $_POST['descontos_venda'] ?? '0' );
+            $motivo_desconto_lote = sanitize_text_field( wp_unslash( $_POST['motivo_desconto_venda'] ?? '' ) );
+            $rateio_descontos     = array();
+
+            if ( $desconto_lote > 0.005 ) {
+                $verif_cliente_lote = sunday_verificar_mesmo_cliente_lote( $pedidos_validos );
+                if ( empty( $verif_cliente_lote['mesmo_cliente'] ) ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>🔒 Bloqueio de Segurança:</strong> Desconto em lote é permitido apenas quando todos os pedidos pertencem ao <strong>mesmo cliente</strong> (' . esc_html( $verif_cliente_lote['motivo_bloqueio'] ) . ').</p></div></div>';
+                    return;
+                }
+                if ( empty( $motivo_desconto_lote ) ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Informe o Motivo do Desconto para aplicar desconto no lote.</p></div></div>';
+                    return;
+                }
+                if ( $desconto_lote > $saldo_total_lote + 0.005 ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> O Desconto em Lote (R$ ' . number_format( $desconto_lote, 2, ',', '.' ) . ') não pode ultrapassar o saldo devedor total do lote (R$ ' . number_format( $saldo_total_lote, 2, ',', '.' ) . ').</p></div></div>';
+                    return;
+                }
+                $rateio_descontos = sunday_ratear_desconto_lote( $saldos_lote, $desconto_lote );
+            }
+
+            $saldo_liquido_lote = max( 0.0, round( $saldo_total_lote - $desconto_lote, 2 ) );
+            if ( $total_pago_agora <= 0.005 && $saldo_liquido_lote > 0.01 ) {
+                echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Para realizar o acerto em lote, informe pelo menos uma forma de pagamento com valor maior que R$ 0,00.</p></div></div>';
                 return;
             }
 
@@ -2348,18 +2532,33 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 }
             }
 
-            $pedidos_validos = array();
-            foreach ( $pedido_ids as $pid ) {
-                $p_obj = wc_get_order( $pid );
-                if ( $p_obj ) {
-                    $pedidos_validos[] = $p_obj;
-                }
-            }
             $ids_formatados = '#' . implode( ', #', array_map( function( $p ) { return $p->get_order_number(); }, $pedidos_validos ) );
+            $operador_lote  = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
 
             $idx_fila = 0;
             foreach ( $pedidos_validos as $idx_ped => $pedido_lote ) {
                 $pid_lote       = $pedido_lote->get_id();
+                $desc_ped       = isset( $rateio_descontos[ $pid_lote ] ) ? (float) $rateio_descontos[ $pid_lote ] : 0.0;
+
+                if ( $desc_ped > 0.005 ) {
+                    $item_taxa_lote = new WC_Order_Item_Fee();
+                    $item_taxa_lote->set_name( wp_strip_all_tags( 'Desconto de Venda - ' . $motivo_desconto_lote ) );
+                    $item_taxa_lote->set_total( -$desc_ped );
+                    $item_taxa_lote->set_tax_status( 'none' );
+                    $pedido_lote->add_item( $item_taxa_lote );
+                    $pedido_lote->calculate_totals( true );
+                    update_post_meta( $pid_lote, '_motivo_desconto_venda', $motivo_desconto_lote );
+                    $pedido_lote->update_meta_data( '_motivo_desconto_venda', $motivo_desconto_lote );
+                    $pedido_lote->add_order_note( sprintf(
+                        '🏷️ AUDITORIA FINANCEIRA (LOTE %s): Rateio de Desconto de Venda de R$ %s (total lote: R$ %s) registrado por %s. Motivo: %s.',
+                        $ids_formatados,
+                        number_format( $desc_ped, 2, ',', '.' ),
+                        number_format( $desconto_lote, 2, ',', '.' ),
+                        $operador_lote,
+                        $motivo_desconto_lote
+                    ) );
+                }
+
                 $total_ped      = (float) $pedido_lote->get_total();
                 $pgs_anteriores = listar_pagamentos_de_pedido_diaadia( $pid_lote );
                 $ja_pago_antes  = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_anteriores ) );
@@ -2540,6 +2739,21 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
         <form method="post" id="form-acerto" enctype="multipart/form-data" style="margin-top: 2em; background:#fff; padding:20px; border:1px solid #ccd0d4; border-radius:6px;">
             <input type="hidden" name="pedido_ids" value="<?php echo esc_attr( $pedido_ids_string ); ?>">
             <?php wp_nonce_field( 'acerto_financeiro_action', 'acerto_financeiro_nonce' ); ?>
+            <?php
+            $lote_cliente_info = sunday_verificar_mesmo_cliente_lote( $pedidos_obj );
+            if ( count( $pedido_ids ) > 1 ) :
+                if ( $lote_cliente_info['mesmo_cliente'] ) : ?>
+                    <div style="margin-bottom:14px; padding:10px 14px; background:#dcfce7; border:1px solid #86efac; border-left:4px solid #16a34a; border-radius:6px; color:#14532d; font-size:13px;">
+                        <strong>✅ Mesmo cliente identificado no lote:</strong> <?php echo esc_html( $lote_cliente_info['cliente_label'] ); ?> — <strong>Desconto em lote habilitado</strong> (será rateado proporcionalmente entre os pedidos).
+                    </div>
+                <?php else : ?>
+                    <div style="margin-bottom:14px; padding:10px 14px; background:#fffbeb; border:1px solid #fde68a; border-left:4px solid #d97706; border-radius:6px; color:#92400e; font-size:13px;">
+                        <strong>⚠️ Clientes diferentes selecionados no lote:</strong> <?php echo esc_html( $lote_cliente_info['motivo_bloqueio'] ); ?><br>
+                        O recebimento em lote funciona normalmente, mas o <strong>desconto em lote está bloqueado</strong> (permitido apenas para pedidos do mesmo cliente).
+                    </div>
+                <?php endif;
+            endif;
+            ?>
             <div style="display: flex; gap: 30px; align-items: flex-start; flex-wrap: wrap;">
                 <?php if ( count( $pedido_ids ) === 1 ) : ?>
                 <div style="flex: 1; min-width: 280px;">
@@ -2588,8 +2802,32 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         </tr>
                     </table>
                 </div>
+                <?php elseif ( $lote_cliente_info['mesmo_cliente'] ) : ?>
+                <div style="flex: 1; min-width: 280px;">
+                    <h3>1. Desconto Comercial em Lote (Mesmo Cliente)</h3>
+                    <p class="description">🏷️ <em>O desconto abaixo será rateado proporcionalmente entre os <?php echo count( $pedidos_obj ); ?> pedidos de <strong><?php echo esc_html( $lote_cliente_info['cliente_label'] ); ?></strong>. (Frete, mercadoria da loja e devolução continuam individuais.)</em></p>
+                    <table class="form-table">
+                        <tr>
+                            <th scope="row"><label for="descontos_venda" style="color:#b91c1c;">🏷️ (-) Desconto Total do Lote</label></th>
+                            <td>
+                                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                    <input type="text" name="descontos_venda" id="descontos_venda" value="0" step="0.01" class="calc-input">
+                                    <button type="button" id="btn-desconto-7-dinheiro" class="button" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:700;" title="Aplica 7% de desconto sobre a mercadoria do lote para pagamento em Dinheiro">💵 Aplicar 7% (Dinheiro)</button>
+                                </div>
+                                <p class="description">Atalho da regra de 7% em Dinheiro sobre o total de mercadorias do lote.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><label for="motivo_desconto_venda">📝 Motivo do Desconto</label></th>
+                            <td><input type="text" name="motivo_desconto_venda" id="motivo_desconto_venda" value="" placeholder="Obrigatório se houver desconto (Ex: Pgto à vista em lote / Aprovado gerência)" style="width:100%;"></td>
+                        </tr>
+                    </table>
+                </div>
                 <?php else : ?>
-                <div style="flex: 1; min-width: 280px;"><p><em>Campos de desconto individual desabilitados para acerto de múltiplos pedidos em lote.</em></p></div>
+                <div style="flex: 1; min-width: 280px;">
+                    <h3>1. Desconto em Lote Indisponível</h3>
+                    <p><em>Campos de desconto desabilitados porque este lote contém pedidos de clientes diferentes.</em></p>
+                </div>
                 <?php endif; ?>
 
                 <div style="flex: 1; min-width: 320px;">
@@ -3033,7 +3271,8 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                             const el = document.getElementById(id);
                             return acc + (el ? limparValorMoeda(el.value) : 0);
                         }, 0);
-                    if (isLote && totalRecebidoNum <= 0.005) {
+                    const saldoLiquidoLote = Math.max(0, Math.round((saldoDevedorBase - vDescAcerto) * 100) / 100);
+                    if (isLote && totalRecebidoNum <= 0.005 && saldoLiquidoLote > 0.01) {
                         abrirAviso('💳 Valor Obrigatório no Lote', 'Para realizar o <strong>acerto em lote</strong> dos pedidos selecionados, informe pelo menos uma forma de pagamento com valor maior que R$ 0,00.', document.getElementById('pagto_dinheiro'));
                         return;
                     }
