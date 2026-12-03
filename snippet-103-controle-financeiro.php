@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-03 10:13:09
+ * Modificado em: 2026-12-03 10:36:22
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -924,6 +924,34 @@ add_action( 'admin_init', function() {
         exit;
     }
 
+    // Ação auditada: editar apenas o campo Nome do Cliente (Manual) em pedidos em aberto (sem destravar WooCommerce)
+    if ( isset( $_POST['sunday_editar_cliente_manual'] ) && $_POST['sunday_editar_cliente_manual'] === '1' ) {
+        if ( ! is_user_logged_in() || ! current_user_can( 'edit_shop_orders' ) ) {
+            wp_die( '🔒 Bloqueio de Segurança: Acesso negado.', 'Acesso Negado', array( 'response' => 403 ) );
+        }
+        check_admin_referer( 'sunday_editar_cliente_manual_action', 'sunday_editar_cliente_nonce' );
+
+        $pid_ce    = intval( $_POST['cliente_manual_pedido_id'] ?? 0 );
+        $pedido_ce = wc_get_order( $pid_ce );
+        $user_ce   = wp_get_current_user();
+
+        if ( ! $pedido_ce || ! sunday_pode_editar_cliente_manual( $pedido_ce, $user_ce ) ) {
+            wp_die( '🔒 Bloqueio de Segurança: Você não tem permissão para alterar o nome do cliente deste pedido (verifique loja e status em aberto).', 'Acesso Negado', array( 'response' => 403, 'back_link' => true ) );
+        }
+
+        $novo_nome_ce = isset( $_POST['novo_cliente_manual'] ) ? wp_unslash( $_POST['novo_cliente_manual'] ) : '';
+        $res_ce       = sunday_atualizar_cliente_manual_pedido( $pedido_ce, $novo_nome_ce, $user_ce );
+        if ( empty( $res_ce['ok'] ) ) {
+            wp_die( esc_html( $res_ce['error'] ), 'Dados Inválidos', array( 'response' => 400, 'back_link' => true ) );
+        }
+
+        $redirect_ce = remove_query_arg(
+            array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export' ),
+            add_query_arg( array( 'cliente_editado_ok' => '1', 'pedido_ce' => '#' . $pedido_ce->get_order_number() ) )
+        );
+        wp_safe_redirect( $redirect_ce );
+        exit;
+    }
     if ( ! isset( $_GET['page'] ) || $_GET['page'] !== 'financeiro-loja' || empty( $_GET['sunday_export'] ) ) {
         return;
     }
@@ -1504,6 +1532,14 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 As novas formas de pagamento já estão valendo nos gráficos, relatórios e para o Bling, e o histórico <em>Antes &rarr; Depois</em> com o motivo foi gravado na auditoria do pedido.
             </div>
         <?php endif; ?>
+        <?php if ( isset( $_GET['cliente_editado_ok'] ) ) :
+            $num_ce = sanitize_text_field( wp_unslash( $_GET['pedido_ce'] ?? '' ) );
+        ?>
+            <div style="margin:14px 0; padding:14px 18px; background:#eff6ff; border:1px solid #93c5fd; border-left:5px solid #2563eb; border-radius:8px; color:#1e3a8a; font-size:13.5px;">
+                <strong>📝 Nome do Cliente (Manual) Atualizado (Pedido <?php echo esc_html( $num_ce ); ?>)!</strong><br>
+                A alteração já está sincronizada no Painel Financeiro e no WooCommerce, com registro <em>Antes &rarr; Depois</em> na auditoria do pedido.
+            </div>
+        <?php endif; ?>
 
         <!-- BARRA DE FILTROS INTUITIVA E RÁPIDA -->
         <div class="sunday-fin-toolbar">
@@ -1511,7 +1547,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 <input type="hidden" name="page" value="financeiro-loja">
                 <input type="hidden" name="periodo" id="input_periodo" value="<?php echo esc_attr( $periodo ); ?>">
 
-                <?php $url_chips_limpa = remove_query_arg( array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export' ) ); ?>
+                <?php $url_chips_limpa = remove_query_arg( array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export', 'cliente_editado_ok', 'pedido_ce' ) ); ?>
                 <div class="sunday-fin-row" style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #f1f5f9;">
                     <div class="sunday-fin-chips">
                         <strong style="margin-right:4px; color:#0f172a;">📅 Período Rápido:</strong>
@@ -1696,7 +1732,8 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
             </div>
         </div>
 
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+        <?php sunday_renderizar_modal_editar_cliente_manual(); ?>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
         <script>
         document.addEventListener('DOMContentLoaded', function() {
             const btnToggle = document.getElementById('btn-toggle-graficos');
@@ -1861,6 +1898,14 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                         </td>
                         <td>
                             <strong><?php echo esc_html( $cliente_manual ?: $pedido->get_formatted_billing_full_name() ); ?></strong>
+                            <?php if ( sunday_pode_editar_cliente_manual( $pedido, $usuario_atual ) ) : ?>
+                                <button type="button" class="button-link btn-editar-cliente-manual"
+                                    data-pid="<?php echo esc_attr( $p_id ); ?>"
+                                    data-num="<?php echo esc_attr( $pedido->get_order_number() ); ?>"
+                                    data-nome="<?php echo esc_attr( $cliente_manual ?: $pedido->get_formatted_billing_full_name() ); ?>"
+                                    title="Editar Nome do Cliente (Manual) — registrado em auditoria"
+                                    style="margin-left:4px; text-decoration:none; font-size:12.5px; cursor:pointer; vertical-align:middle;">✏️</button>
+                            <?php endif; ?>
                             <?php
                             $val_ml_row = sunday_obter_valor_mercadoria_loja( $p_id );
                             $orig_row   = get_post_meta( $p_id, '_origem_venda', true );
@@ -2109,6 +2154,118 @@ function sunday_verificar_mesmo_cliente_lote( $pedidos_obj ) {
     return array( 'mesmo_cliente' => true, 'cliente_label' => $primeiro_label, 'motivo_bloqueio' => '' );
 }
 
+function sunday_pode_editar_cliente_manual( $pedido, $usuario = null ) {
+    if ( ! $pedido || ! is_a( $pedido, 'WC_Order' ) ) {
+        return false;
+    }
+    if ( ! $usuario ) {
+        $usuario = wp_get_current_user();
+    }
+    if ( ! $usuario || ! $usuario->exists() || ! user_can( $usuario, 'edit_shop_orders' ) ) {
+        return false;
+    }
+    if ( sunday_usuario_eh_apenas_estoque( $usuario ) ) {
+        return false;
+    }
+    if ( ! verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario ) ) {
+        return false;
+    }
+    return in_array( $pedido->get_status(), array( 'liberado', 'pago-aguardando-r' ), true );
+}
+
+function sunday_atualizar_cliente_manual_pedido( $pedido, $novo_nome, $usuario = null ) {
+    if ( ! $pedido || ! is_a( $pedido, 'WC_Order' ) ) {
+        return array( 'ok' => false, 'error' => 'Pedido inválido.' );
+    }
+    if ( ! $usuario ) {
+        $usuario = wp_get_current_user();
+    }
+    $novo_nome = trim( preg_replace( '/\s+/', ' ', sanitize_text_field( (string) $novo_nome ) ) );
+    if ( $novo_nome === '' ) {
+        return array( 'ok' => false, 'error' => 'O Nome do Cliente (Manual) não pode ficar vazio.' );
+    }
+    if ( mb_strlen( $novo_nome, 'UTF-8' ) > 120 ) {
+        $novo_nome = mb_substr( $novo_nome, 0, 120, 'UTF-8' );
+    }
+
+    $pid           = $pedido->get_id();
+    $nome_anterior = trim( (string) ( get_post_meta( $pid, '_cliente_manual', true ) ?: $pedido->get_meta( '_cliente_manual' ) ) );
+
+    if ( $novo_nome === $nome_anterior ) {
+        return array( 'ok' => true, 'changed' => false, 'anterior' => $nome_anterior, 'novo' => $novo_nome );
+    }
+
+    $GLOBALS['sunday_processando_acerto_financeiro'] = true;
+    try {
+        update_post_meta( $pid, '_cliente_manual', $novo_nome );
+        $pedido->update_meta_data( '_cliente_manual', $novo_nome );
+        $operador = $usuario->display_name . ' (' . $usuario->user_login . ')';
+        $pedido->add_order_note( sprintf(
+            '📝 AUDITORIA FINANCEIRA: Nome do Cliente (Manual) alterado de "%s" para "%s" por %s.',
+            ( $nome_anterior !== '' ? $nome_anterior : '(vazio)' ),
+            $novo_nome,
+            $operador
+        ) );
+        $pedido->save();
+    } finally {
+        unset( $GLOBALS['sunday_processando_acerto_financeiro'] );
+    }
+
+    return array( 'ok' => true, 'changed' => true, 'anterior' => $nome_anterior, 'novo' => $novo_nome );
+}
+
+function sunday_renderizar_modal_editar_cliente_manual() {
+    ?>
+    <!-- MODAL PADRONIZADO: EDITAR NOME DO CLIENTE (MANUAL) -->
+    <div id="sunday-modal-editar-cliente" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.62); z-index:999999; align-items:center; justify-content:center; backdrop-filter:blur(2px);">
+        <div style="background:#fff; width:92%; max-width:460px; border-radius:12px; box-shadow:0 20px 45px rgba(0,0,0,0.28); overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+            <div style="background:linear-gradient(135deg,#1e3a8a 0%,#0284c7 100%); color:#fff; padding:15px 20px; display:flex; justify-content:space-between; align-items:center;">
+                <div style="font-size:15px; font-weight:700;">✏️ Editar Nome do Cliente (Manual) — Pedido #<span id="ce-modal-num"></span></div>
+                <button type="button" id="ce-modal-close" style="background:none; border:none; color:#e0f2fe; font-size:20px; cursor:pointer; line-height:1;">&times;</button>
+            </div>
+            <form method="post" id="form-editar-cliente-manual">
+                <?php wp_nonce_field( 'sunday_editar_cliente_manual_action', 'sunday_editar_cliente_nonce' ); ?>
+                <input type="hidden" name="sunday_editar_cliente_manual" value="1">
+                <input type="hidden" name="cliente_manual_pedido_id" id="ce-modal-pid" value="">
+                <div style="padding:18px 20px; color:#1e293b; font-size:13.5px; line-height:1.5;">
+                    <label for="ce-modal-nome" style="display:block; font-weight:700; margin-bottom:6px;">Nome do Cliente (Manual):</label>
+                    <input type="text" name="novo_cliente_manual" id="ce-modal-nome" required maxlength="120" style="width:100%; padding:8px 10px; font-size:14px; border:1px solid #cbd5e1; border-radius:6px;">
+                    <p class="description" style="margin-top:8px; font-size:12px; color:#475569;">
+                        🛡️ Apenas o campo <strong>Nome do Cliente (Manual)</strong> será atualizado (no Financeiro e no WooCommerce). Itens, valores e status permanecem travados e a alteração é gravada na auditoria do pedido.
+                    </p>
+                </div>
+                <div style="padding:12px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" id="ce-modal-cancel" class="button button-large">Voltar</button>
+                    <button type="submit" class="button button-primary button-large" style="background:#0284c7; border-color:#0284c7; font-weight:700;">💾 Salvar Nome</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    <script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const modalCe = document.getElementById('sunday-modal-editar-cliente');
+        const inputNome = document.getElementById('ce-modal-nome');
+        const inputPid  = document.getElementById('ce-modal-pid');
+        const spanNum   = document.getElementById('ce-modal-num');
+        if (!modalCe || !inputNome || !inputPid) return;
+
+        document.querySelectorAll('.btn-editar-cliente-manual').forEach(btn => {
+            btn.addEventListener('click', function() {
+                inputPid.value  = this.getAttribute('data-pid') || '';
+                spanNum.innerText = this.getAttribute('data-num') || '';
+                inputNome.value = this.getAttribute('data-nome') || '';
+                modalCe.style.display = 'flex';
+                setTimeout(() => { inputNome.focus(); inputNome.select(); }, 50);
+            });
+        });
+        const fecharCe = () => { modalCe.style.display = 'none'; };
+        document.getElementById('ce-modal-close').addEventListener('click', fecharCe);
+        document.getElementById('ce-modal-cancel').addEventListener('click', fecharCe);
+        modalCe.addEventListener('click', function(e) { if (e.target === modalCe) fecharCe(); });
+    });
+    </script>
+    <?php
+}
 function sunday_ratear_desconto_lote( $saldos_por_id, $desconto_total ) {
     $resultado = array();
     foreach ( $saldos_por_id as $pid => $s ) {
@@ -2687,7 +2844,17 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             ?>
                 <tr>
                     <td><strong>#<?php echo esc_html( $pedido->get_order_number() ); ?></strong></td>
-                    <td><?php echo esc_html( $cliente_manual_valor_acerto ?: $pedido->get_formatted_billing_full_name() ); ?></td>
+                    <td>
+                        <?php echo esc_html( $cliente_manual_valor_acerto ?: $pedido->get_formatted_billing_full_name() ); ?>
+                        <?php if ( sunday_pode_editar_cliente_manual( $pedido, $usuario_atual ) ) : ?>
+                            <button type="button" class="button-link btn-editar-cliente-manual"
+                                data-pid="<?php echo esc_attr( $pedido->get_id() ); ?>"
+                                data-num="<?php echo esc_attr( $pedido->get_order_number() ); ?>"
+                                data-nome="<?php echo esc_attr( $cliente_manual_valor_acerto ?: $pedido->get_formatted_billing_full_name() ); ?>"
+                                title="Editar Nome do Cliente (Manual) — registrado em auditoria"
+                                style="margin-left:4px; text-decoration:none; font-size:12.5px; cursor:pointer; vertical-align:middle;">✏️</button>
+                        <?php endif; ?>
+                    </td>
                     <td><strong><?php echo esc_html( get_post_meta( $pedido->get_id(), '_area_pedido', true ) ?: '—' ); ?></strong></td>
                     <td><strong>R$ <?php echo number_format( (float) $pedido->get_total(), 2, ',', '.' ); ?></strong></td>
                 </tr>
@@ -3017,6 +3184,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
         <?php endif; ?>
     </div>
 
+    <?php sunday_renderizar_modal_editar_cliente_manual(); ?>
     <script>
         function limparValorMoeda(valorFormatado) {
             if (!valorFormatado || typeof valorFormatado !== 'string') return 0;
