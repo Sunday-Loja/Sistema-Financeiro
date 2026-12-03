@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-03 10:36:22
+ * Modificado em: 2026-12-03 15:06:23
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -4141,8 +4141,8 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> É obrigatório informar o motivo da retificação para fins de auditoria.</p></div></div>';
         } elseif ( $novo_desconto > $valor_bruto_val + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> O desconto informado (R$ ' . esc_html( number_format( $novo_desconto, 2, ',', '.' ) ) . ') não pode ser maior que o valor bruto do pedido (R$ ' . esc_html( number_format( $valor_bruto_val, 2, ',', '.' ) ) . ').</p></div></div>';
-        } elseif ( $total_novo <= 0 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe pelo menos uma forma de pagamento com valor maior que R$ 0,00.</p></div></div>';
+        } elseif ( $total_novo <= 0.005 && ! ( sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && ! sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe pelo menos uma forma de pagamento com valor maior que R$ 0,00. Apenas a Gerência/Admin pode zerar e reabrir um pedido.</p></div></div>';
         } elseif ( $total_novo > $liquido_previsto + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> A soma das formas de pagamento informadas (R$ ' . esc_html( number_format( $total_novo, 2, ',', '.' ) ) . ') ultrapassa o valor líquido do pedido (R$ ' . esc_html( number_format( $liquido_previsto, 2, ',', '.' ) ) . '). Verifique se você esqueceu de zerar a forma de pagamento anterior.</p></div></div>';
         } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $total_novo < $liquido_previsto - 0.01 ) {
@@ -4229,10 +4229,14 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             );
             $pedido->add_order_note( $nota_auditoria );
 
-            // 5. Reavalia status (Concluído vs Pago parcialmente)
+            // 5. Reavalia status (Concluído vs Pedido pronto quando zerado por Admin/Dono vs Pago parcialmente)
             $total_pedido = (float) $pedido->get_total();
             $saldo_novo   = $total_pedido - $total_novo;
-            if ( $saldo_novo <= 0.01 ) {
+            if ( $total_novo <= 0.005 && $saldo_novo > 0.01 ) {
+                delete_post_meta( $pedido_id, '_pedido_lider_acerto' );
+                $pedido->delete_meta_data( '_pedido_lider_acerto' );
+                $pedido->set_status( 'liberado' );
+            } elseif ( $saldo_novo <= 0.01 ) {
                 $pedido->set_status( 'completed' );
             } else {
                 $pedido->set_status( 'pago-aguardando-r' );
@@ -4496,7 +4500,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 const v = limpar(document.getElementById(id).value);
                 if (v > 0) partes.push(lbl + ': ' + fmt(v));
             });
-            if (partes.length === 0) {
+            if (partes.length === 0 && !ehVisaoGlobal) {
                 abrirRetAviso('💳 Informe a Forma de Pagamento', 'Preencha pelo menos uma <strong>Forma de Pagamento</strong> com valor maior que R$ 0,00.', document.getElementById('ret_dinheiro'));
                 return;
             }
@@ -4526,7 +4530,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 return;
             }
 
-            document.getElementById('modal-ret-depois').innerText = partes.join(' | ') + (descN > 0 ? ' (Desconto: -' + fmt(descN) + ')' : ' (Sem desconto)');
+            document.getElementById('modal-ret-depois').innerText = (partes.length > 0 ? partes.join(' | ') : 'Sem pagamento (R$ 0,00 — pedido voltará para "Pedido pronto")') + (descN > 0 ? ' (Desconto: -' + fmt(descN) + ')' : ' (Sem desconto)');
             document.getElementById('modal-ret-motivo').innerText = motivo;
             modal.style.display = 'flex';
         });
