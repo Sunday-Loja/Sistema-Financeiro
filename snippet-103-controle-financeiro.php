@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: admin
- * Modificado em: 2026-12-03 15:06:23
+ * Modificado em: 2026-12-04 12:23:20
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -708,10 +708,14 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     );
 
     if ( ! empty( $args['incluir_analytics'] ) ) {
-        // 1. Totais por dia e status (em 1 query SQL indexada)
-        $sql_dia = "SELECT DATE(DATE_SUB(o.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o.status, COUNT(DISTINCT o.id) AS qtd, SUM(o.total_amount) AS soma
-                    FROM {$tabela_orders} o {$join_sql} {$where_sql}
-                    GROUP BY dia, o.status ORDER BY dia ASC";
+        // Subquery com pedidos únicos após filtros (evita multiplicação de SUM() por JOINs de meta ou busca)
+        $sub_orders_flt = "SELECT DISTINCT o.id, o.status, o.total_amount, o.date_created_gmt, o.customer_id
+                           FROM {$tabela_orders} o {$join_sql} {$where_sql}";
+
+        // 1. Totais por dia e status (em 1 query SQL sobre pedidos únicos)
+        $sql_dia = "SELECT DATE(DATE_SUB(o_flt.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o_flt.status, COUNT(*) AS qtd, SUM(o_flt.total_amount) AS soma
+                    FROM ({$sub_orders_flt}) o_flt
+                    GROUP BY dia, o_flt.status ORDER BY dia ASC";
         $rows_dia = ! empty( $params ) ? $wpdb->get_results( $wpdb->prepare( $sql_dia, $params ) ) : $wpdb->get_results( $sql_dia );
 
         foreach ( (array) $rows_dia as $r ) {
@@ -739,11 +743,23 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
             }
         }
 
-        // 2. Totais por Área (Loja 1, Loja 3, L2) — exclui cancelados pela loja
-        $sql_area = "SELECT COALESCE(NULLIF(pm_a.meta_value, ''), 'Sem Área') AS area_lbl, COUNT(DISTINCT o.id) AS qtd, SUM(o.total_amount) AS soma
-                     FROM {$tabela_orders} o {$join_sql}
-                     LEFT JOIN {$tabela_meta} pm_a ON (o.id = pm_a.post_id AND pm_a.meta_key = '_area_pedido')
-                     {$where_sql} AND o.status != 'wc-cancelado-loja'
+        // 2. Totais por Área (Loja 1, Loja 3, L2) — alinha fallback de customer_id com o filtro e exclui cancelados pela loja
+        $sql_area = "SELECT CASE
+                                WHEN NULLIF(area_raw, '') IS NOT NULL THEN area_raw
+                                WHEN o_flt.customer_id IN (6, 3572) THEN 'L3'
+                                ELSE 'L1'
+                            END AS area_lbl,
+                            COUNT(*) AS qtd,
+                            SUM(o_flt.total_amount) AS soma
+                     FROM (
+                         SELECT o_base.id, o_base.total_amount, o_base.customer_id,
+                                (SELECT pm_a.meta_value
+                                 FROM {$tabela_meta} pm_a
+                                 WHERE pm_a.post_id = o_base.id AND pm_a.meta_key = '_area_pedido'
+                                 ORDER BY pm_a.meta_id DESC LIMIT 1) AS area_raw
+                         FROM ({$sub_orders_flt}) o_base
+                         WHERE o_base.status != 'wc-cancelado-loja'
+                     ) o_flt
                      GROUP BY area_lbl ORDER BY soma DESC";
         $rows_area = ! empty( $params ) ? $wpdb->get_results( $wpdb->prepare( $sql_area, $params ) ) : $wpdb->get_results( $sql_area );
         foreach ( (array) $rows_area as $ra ) {
@@ -752,9 +768,9 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
 
         // 3. Pagamentos registrados (_transacao_pagamento) no período — exclui cancelados pela loja
         $sql_pg = "SELECT pm_pg.meta_value
-                   FROM {$tabela_orders} o {$join_sql}
-                   INNER JOIN {$tabela_meta} pm_pg ON (o.id = pm_pg.post_id AND pm_pg.meta_key = '_transacao_pagamento')
-                   {$where_sql} AND o.status != 'wc-cancelado-loja'";
+                   FROM ({$sub_orders_flt}) o_flt
+                   INNER JOIN {$tabela_meta} pm_pg ON (o_flt.id = pm_pg.post_id AND pm_pg.meta_key = '_transacao_pagamento')
+                   WHERE o_flt.status != 'wc-cancelado-loja'";
         $rows_pg = ! empty( $params ) ? $wpdb->get_col( $wpdb->prepare( $sql_pg, $params ) ) : $wpdb->get_col( $sql_pg );
         foreach ( (array) $rows_pg as $raw_pg ) {
             $pg = maybe_unserialize( $raw_pg );
@@ -775,18 +791,22 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         $tabela_items    = "{$wpdb->prefix}woocommerce_order_items";
         $tabela_itemmeta = "{$wpdb->prefix}woocommerce_order_itemmeta";
         $sql_desc = "SELECT SUM(ABS(CAST(im.meta_value AS DECIMAL(12,2))))
-                     FROM {$tabela_orders} o {$join_sql}
-                     INNER JOIN {$tabela_items} oi ON (o.id = oi.order_id AND oi.order_item_type = 'fee' AND oi.order_item_name NOT LIKE 'Devolu%')
+                     FROM ({$sub_orders_flt}) o_flt
+                     INNER JOIN {$tabela_items} oi ON (o_flt.id = oi.order_id AND oi.order_item_type = 'fee' AND oi.order_item_name NOT LIKE 'Devolu%')
                      INNER JOIN {$tabela_itemmeta} im ON (oi.order_item_id = im.order_item_id AND im.meta_key = '_line_total' AND CAST(im.meta_value AS DECIMAL(12,2)) < 0)
-                     {$where_sql} AND o.status != 'wc-cancelado-loja'";
+                     WHERE o_flt.status != 'wc-cancelado-loja'";
         $soma_desc = ! empty( $params ) ? $wpdb->get_var( $wpdb->prepare( $sql_desc, $params ) ) : $wpdb->get_var( $sql_desc );
         $analytics['total_descontos'] = (float) $soma_desc;
 
         // 5. Total de Mercadoria Retirada Direto da Loja no período — exclui cancelados pela loja
-        $sql_mloja = "SELECT SUM(CAST(pm_ml.meta_value AS DECIMAL(12,2)))
-                      FROM {$tabela_orders} o {$join_sql}
-                      INNER JOIN {$tabela_meta} pm_ml ON (o.id = pm_ml.post_id AND pm_ml.meta_key = '_valor_mercadoria_loja')
-                      {$where_sql} AND o.status != 'wc-cancelado-loja'";
+        $sql_mloja = "SELECT SUM(CAST(COALESCE((
+                          SELECT pm_ml.meta_value
+                          FROM {$tabela_meta} pm_ml
+                          WHERE pm_ml.post_id = o_flt.id AND pm_ml.meta_key = '_valor_mercadoria_loja'
+                          ORDER BY pm_ml.meta_id DESC LIMIT 1
+                      ), 0) AS DECIMAL(12,2)))
+                      FROM ({$sub_orders_flt}) o_flt
+                      WHERE o_flt.status != 'wc-cancelado-loja'";
         $soma_mloja = ! empty( $params ) ? $wpdb->get_var( $wpdb->prepare( $sql_mloja, $params ) ) : $wpdb->get_var( $sql_mloja );
         $analytics['total_mercadoria_loja'] = (float) $soma_mloja;
 
@@ -796,9 +816,9 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
             $soma_abertos += (float) $d_info['pendente'];
         }
         $sql_pg_abertos = "SELECT pm_pga.meta_value
-                           FROM {$tabela_orders} o {$join_sql}
-                           INNER JOIN {$tabela_meta} pm_pga ON (o.id = pm_pga.post_id AND pm_pga.meta_key = '_transacao_pagamento')
-                           {$where_sql} AND o.status IN ('wc-liberado', 'wc-pago-aguardando-r')";
+                           FROM ({$sub_orders_flt}) o_flt
+                           INNER JOIN {$tabela_meta} pm_pga ON (o_flt.id = pm_pga.post_id AND pm_pga.meta_key = '_transacao_pagamento')
+                           WHERE o_flt.status IN ('wc-liberado', 'wc-pago-aguardando-r')";
         $rows_pga = ! empty( $params ) ? $wpdb->get_col( $wpdb->prepare( $sql_pg_abertos, $params ) ) : $wpdb->get_col( $sql_pg_abertos );
         $pago_em_abertos = 0.0;
         foreach ( (array) $rows_pga as $raw_pga ) {
