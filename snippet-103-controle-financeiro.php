@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 15:30:43
+ * Modificado em: 2026-12-04 15:38:45
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -794,6 +794,8 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                     $analytics['por_modalidade'][ $chave ] = ( $analytics['por_modalidade'][ $chave ] ?? 0.0 ) + $val_pg;
                 } elseif ( isset( $analytics['por_modalidade'][ $forma_pg ] ) ) {
                     $analytics['por_modalidade'][ $forma_pg ] += $val_pg;
+                } elseif ( $val_pg > 0 ) {
+                    $analytics['por_modalidade']['Outros'] = ( $analytics['por_modalidade']['Outros'] ?? 0.0 ) + $val_pg;
                 }
             }
         }
@@ -1131,6 +1133,8 @@ add_action( 'admin_init', function() {
                             $totais_modalidades[ $chave ] = ( $totais_modalidades[ $chave ] ?? 0.0 ) + $val_pg;
                         } elseif ( isset( $totais_modalidades[ $forma_pg ] ) ) {
                             $totais_modalidades[ $forma_pg ] += $val_pg;
+                        } elseif ( $val_pg > 0 ) {
+                            $totais_modalidades['Outros'] = ( $totais_modalidades['Outros'] ?? 0.0 ) + $val_pg;
                         }
                     }
                 }
@@ -1242,6 +1246,8 @@ add_action( 'admin_init', function() {
                     $totais_por_modalidade[ $chave ] = ( $totais_por_modalidade[ $chave ] ?? 0.0 ) + $val_pg;
                 } elseif ( isset( $totais_por_modalidade[ $forma_pg ] ) ) {
                     $totais_por_modalidade[ $forma_pg ] += $val_pg;
+                } elseif ( $val_pg > 0 ) {
+                    $totais_por_modalidade['Outros'] = ( $totais_por_modalidade['Outros'] ?? 0.0 ) + $val_pg;
                 }
             }
         }
