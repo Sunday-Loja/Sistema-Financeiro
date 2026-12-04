@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 13:07:26
+ * Modificado em: 2026-12-04 14:50:24
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -124,6 +124,9 @@ function sunday_obter_area_restrita_usuario( $usuario = null ) {
     }
     if ( sunday_usuario_tem_visao_global_financeiro( $usuario ) ) {
         return '';
+    }
+    if ( function_exists( 'sunday_obter_area_usuario' ) ) {
+        return sunday_obter_area_usuario( $usuario );
     }
     $email_usuario        = strtolower( trim( $usuario->user_email ?? '' ) );
     $emails_permitidos_l3 = array( 'sundayacessory.pedrovicente@gmail.com', 'loja3.sunday@gmail.com' );
@@ -493,18 +496,21 @@ function verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario ) {
         return true;
     }
 
-    $area_pedido          = get_post_meta( $pedido->get_id(), '_area_pedido', true );
-    $emails_permitidos_l3 = array( 'sundayacessory.pedrovicente@gmail.com', 'loja3.sunday@gmail.com' );
+    $area_pedido = get_post_meta( $pedido->get_id(), '_area_pedido', true );
     if ( empty( $area_pedido ) ) {
-        $cid_ped     = (int) $pedido->get_customer_id();
-        $email_ped   = strtolower( trim( (string) $pedido->get_billing_email() ) );
-        $area_pedido = ( in_array( $cid_ped, array( 6, 3572 ), true ) || in_array( $email_ped, $emails_permitidos_l3, true ) ) ? 'L3' : 'L1';
+        if ( function_exists( 'sunday_inferir_area_pedido' ) ) {
+            $area_pedido = sunday_inferir_area_pedido( $pedido );
+        } else {
+            $cid_ped     = (int) $pedido->get_customer_id();
+            $email_ped   = strtolower( trim( (string) $pedido->get_billing_email() ) );
+            $area_pedido = ( in_array( $cid_ped, array( 6, 3572 ), true ) || in_array( $email_ped, array( 'sundayacessory.pedrovicente@gmail.com', 'loja3.sunday@gmail.com' ), true ) ) ? 'L3' : 'L1';
+        }
     }
-    $email_usuario        = strtolower( trim( $usuario->user_email ) );
-    $roles_usuario        = array_map( 'strtolower', (array) $usuario->roles );
+    $roles_usuario = array_map( 'strtolower', (array) $usuario->roles );
+    $area_usuario  = sunday_obter_area_restrita_usuario( $usuario );
 
-    $pode_ver_l3 = ( $area_pedido === 'L3' && in_array( $email_usuario, $emails_permitidos_l3, true ) );
-    $pode_ver_l1 = ( $area_pedido === 'L1' && in_array( 'lojista', $roles_usuario, true ) && ! in_array( $email_usuario, $emails_permitidos_l3, true ) );
+    $pode_ver_l3 = ( $area_pedido === 'L3' && $area_usuario === 'L3' );
+    $pode_ver_l1 = ( $area_pedido === 'L1' && in_array( 'lojista', $roles_usuario, true ) && $area_usuario === 'L1' );
 
     return ( $pode_ver_l3 || $pode_ver_l1 );
 }
@@ -614,12 +620,13 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         $params[]   = get_gmt_from_date( $data_fim . ' 23:59:59' );
     }
 
+    $ids_l3_sql = implode( ',', array_map( 'intval', function_exists( 'sunday_obter_ids_l3' ) ? sunday_obter_ids_l3() : array( 6, 3572 ) ) );
     if ( ! empty( $filtro_area ) ) {
         $join_sql .= " LEFT JOIN {$tabela_meta} pm_area ON (o.id = pm_area.post_id AND pm_area.meta_key = '_area_pedido') ";
         if ( $filtro_area === 'L3' ) {
-            $where_sql .= " AND (pm_area.meta_value = 'L3' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id IN (6, 3572))) ";
+            $where_sql .= " AND (pm_area.meta_value = 'L3' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id IN ({$ids_l3_sql}))) ";
         } elseif ( $filtro_area === 'L1' ) {
-            $where_sql .= " AND (pm_area.meta_value = 'L1' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id NOT IN (6, 3572))) ";
+            $where_sql .= " AND (pm_area.meta_value = 'L1' OR ((pm_area.meta_value IS NULL OR pm_area.meta_value = '') AND o.customer_id NOT IN ({$ids_l3_sql}))) ";
         } else {
             $where_sql .= " AND pm_area.meta_value = %s ";
             $params[]   = $filtro_area;
@@ -750,7 +757,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         // 2. Totais por Área (Loja 1, Loja 3, L2) — alinha fallback de customer_id com o filtro e exclui cancelados pela loja
         $sql_area = "SELECT CASE
                                 WHEN NULLIF(area_raw, '') IS NOT NULL THEN area_raw
-                                WHEN o_flt.customer_id IN (6, 3572) THEN 'L3'
+                                WHEN o_flt.customer_id IN ({$ids_l3_sql}) THEN 'L3'
                                 ELSE 'L1'
                             END AS area_lbl,
                             COUNT(*) AS qtd,
@@ -2139,7 +2146,7 @@ function sunday_identificar_cliente_pedido_lote( $pedido ) {
     }
 
     $customer_id      = (int) $pedido->get_customer_id();
-    $contas_internas  = array( 1, 3, 4, 5, 6, 3572, 4398, 4519, 4542 );
+    $contas_internas  = array_values( array_unique( array_merge( array( 1, 3, 4, 5, 4398, 4519, 4542 ), function_exists( 'sunday_obter_ids_l3' ) ? sunday_obter_ids_l3() : array( 6, 3572 ) ) ) );
     $eh_conta_interna = ( $customer_id > 0 ) && (
         in_array( $customer_id, $contas_internas, true )
         || user_can( $customer_id, 'ver_financeiro_loja' )
