@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 15:12:57
+ * Modificado em: 2026-12-04 15:24:42
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -3358,11 +3358,21 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     const desconto7      = Math.round(baseMercadoria * 0.07 * 100) / 100;
                     const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete) * 100) / 100);
 
+                    // Confirma antes de zerar outras formas de pagamento já preenchidas (P2-7)
+                    const outrasFormas = ['pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'];
+                    const temOutroValor = outrasFormas.some(idForma => {
+                        const elFp = document.getElementById(idForma);
+                        return elFp && limparValorMoeda(elFp.value) > 0.009;
+                    });
+                    if (temOutroValor && !confirm('Existem valores preenchidos em outras formas de pagamento. Aplicar 7% em Dinheiro irá zerar os demais campos. Deseja continuar?')) {
+                        return;
+                    }
+
                     // Zera outras formas de pagamento para garantir pagamento exclusivo em Dinheiro
-                    ['pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'].forEach(idForma => {
+                    outrasFormas.forEach(idForma => {
                         const elFp = document.getElementById(idForma);
                         if (elFp) {
-                            elFp.value = '0';
+                            elFp.value = formatarMoedaDisplay(0);
                         }
                     });
 
@@ -3994,8 +4004,18 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 const vFrete   = limpar(elFrete.value);
                 const desc7    = Math.round(vMerc * 0.07 * 100) / 100;
                 const liq      = Math.max(0, Math.round((vMerc - desc7 + vFrete) * 100) / 100);
+                // Confirma antes de zerar outras formas de pagamento já preenchidas na Venda Direta (P2-7)
+                const outrasFormasVd = ['vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque'];
+                const temOutroValorVd = outrasFormasVd.some(id => {
+                    const el = document.getElementById(id);
+                    return el && limpar(el.value) > 0.009;
+                });
+                if (temOutroValorVd && !confirm('Existem valores preenchidos em outras formas de pagamento. Aplicar 7% em Dinheiro irá zerar os demais campos. Deseja continuar?')) {
+                    return;
+                }
+
                 // Zera as outras formas de pagamento na Venda Direta (P2-1)
-                ['vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque'].forEach(id => {
+                outrasFormasVd.forEach(id => {
                     const el = document.getElementById(id);
                     if (el) el.value = fmt(0);
                 });
