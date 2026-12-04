@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 14:50:24
+ * Modificado em: 2026-12-04 15:12:57
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -3759,7 +3759,9 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
 
                 $saldo_final = $total_final - $total_pago;
 
-                if ( $total_pago <= 0 ) {
+                if ( $total_final <= 0.009 ) {
+                    $order->set_status( 'completed', 'Venda direta da loja concluída com 100% de desconto (sem saldo a receber).' );
+                } elseif ( $total_pago <= 0 ) {
                     $order->set_status( 'liberado', 'Venda direta da loja registrada aguardando pagamento.' );
                 } elseif ( $saldo_final <= 0.01 ) {
                     $order->set_status( 'completed', 'Venda direta da loja quitada 100% no balcão.' );
