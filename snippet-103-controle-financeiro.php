@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 12:50:58
+ * Modificado em: 2026-12-04 13:07:26
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -905,9 +905,15 @@ add_action( 'admin_init', function() {
         }
         $oid_ret = intval( $_GET['confirmar_retorno_estoque'] );
         check_admin_referer( 'sunday_retorno_estoque_' . $oid_ret );
-        $order_ret = wc_get_order( $oid_ret );
+        $order_ret    = wc_get_order( $oid_ret );
+        $tipo_retorno = '1';
+        $num_ret_qs   = (string) $oid_ret;
         if ( $order_ret ) {
-            $u_ret = wp_get_current_user();
+            $u_ret        = wp_get_current_user();
+            $num_ret_qs   = (string) $order_ret->get_order_number();
+            $is_cancel_st = ( $order_ret->get_status() === 'cancelado-loja' );
+            $tipo_retorno = $is_cancel_st ? 'cancelado' : 'parcial';
+
             update_post_meta( $oid_ret, '_devolucao_pendente_estoque', 'conferido' );
             $order_ret->update_meta_data( '_devolucao_pendente_estoque', 'conferido' );
 
@@ -916,7 +922,7 @@ add_action( 'admin_init', function() {
             );
 
             // Se o pedido foi cancelado no balcão e teve estoque baixado na separação, restaura os níveis nativamente
-            if ( $order_ret->get_status() === 'cancelado-loja' ) {
+            if ( $is_cancel_st ) {
                 $stock_reduced = false;
                 $ds = $order_ret->get_data_store();
                 if ( $ds && method_exists( $ds, 'get_stock_reduced' ) ) {
@@ -939,12 +945,14 @@ add_action( 'admin_init', function() {
                         $nota_partes[] = '📦 Níveis de estoque restaurados no sistema com sucesso.';
                     }
                 }
+            } else {
+                $nota_partes[] = '⚠️ DEVOLUÇÃO PARCIAL: o saldo de SKU no WooCommerce NÃO é reposto automaticamente. Ajuste manualmente a quantidade dos itens devolvidos no cadastro dos produtos.';
             }
 
             $order_ret->add_order_note( implode( "\n", $nota_partes ) );
             $order_ret->save();
         }
-        wp_safe_redirect( remove_query_arg( array( 'confirmar_retorno_estoque', '_wpnonce' ), add_query_arg( 'retorno_ok', '1' ) ) );
+        wp_safe_redirect( remove_query_arg( array( 'confirmar_retorno_estoque', '_wpnonce' ), add_query_arg( array( 'retorno_ok' => $tipo_retorno, 'pedido_ret_est' => $num_ret_qs ) ) ) );
         exit;
     }
 
@@ -970,7 +978,7 @@ add_action( 'admin_init', function() {
         }
 
         $redirect_ce = remove_query_arg(
-            array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export' ),
+            array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'pedido_ret_est', 'retificado_ok', 'pedido_ret', 'sunday_export' ),
             add_query_arg( array( 'cliente_editado_ok' => '1', 'pedido_ce' => '#' . $pedido_ce->get_order_number() ) )
         );
         wp_safe_redirect( $redirect_ce );
@@ -1545,8 +1553,19 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         <?php if ( isset( $_GET['cancelado_ok'] ) ) : ?>
             <div class="notice notice-warning is-dismissible"><p><strong>❌ Pedido cancelado pela Loja com sucesso!</strong> O pedido foi marcado como <em>Cancelado Loja</em> e sinalizado para o Estoque recolher as peças.</p></div>
         <?php endif; ?>
-        <?php if ( isset( $_GET['retorno_ok'] ) ) : ?>
-            <div class="notice notice-success is-dismissible"><p><strong>✅ Conferência de Estoque registrada!</strong> O retorno físico das peças foi confirmado com sucesso.</p></div>
+        <?php if ( isset( $_GET['retorno_ok'] ) ) :
+            $tipo_ret_ok = sanitize_key( wp_unslash( $_GET['retorno_ok'] ) );
+            $num_ret_est = sanitize_text_field( wp_unslash( $_GET['pedido_ret_est'] ?? '' ) );
+            $lbl_ped_ret = $num_ret_est !== '' ? ' (Pedido #' . $num_ret_est . ')' : '';
+            if ( $tipo_ret_ok === 'parcial' ) : ?>
+                <div style="margin:14px 0; padding:14px 18px; background:#fffbeb; border:1px solid #fcd34d; border-left:5px solid #d97706; border-radius:8px; color:#78350f; font-size:13.5px;">
+                    <strong>✅ Conferência física da Devolução Parcial registrada<?php echo esc_html( $lbl_ped_ret ); ?>!</strong><br>
+                    O retorno físico das peças foi confirmado e os valores financeiros do pedido permanecem inalterados.<br>
+                    <strong>⚠️ Atenção Estoque:</strong> em devoluções parciais (registradas por valor), <strong>os SKUs NÃO são repostos automaticamente no WooCommerce</strong>. Lembre-se de ajustar manualmente o estoque das peças devolvidas nos produtos correspondentes.
+                </div>
+            <?php else : ?>
+                <div class="notice notice-success is-dismissible"><p><strong>✅ Conferência de Estoque registrada<?php echo esc_html( $lbl_ped_ret ); ?>!</strong> O retorno físico das peças foi confirmado com sucesso<?php echo $tipo_ret_ok === 'cancelado' ? ' e os itens do cancelamento foram restaurados no WooCommerce' : ''; ?>.</p></div>
+            <?php endif; ?>
         <?php endif; ?>
         <?php if ( isset( $_GET['retificado_ok'] ) ) :
             $num_ret = sanitize_text_field( wp_unslash( $_GET['pedido_ret'] ?? '' ) );
@@ -1571,7 +1590,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 <input type="hidden" name="page" value="financeiro-loja">
                 <input type="hidden" name="periodo" id="input_periodo" value="<?php echo esc_attr( $periodo ); ?>">
 
-                <?php $url_chips_limpa = remove_query_arg( array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'retificado_ok', 'pedido_ret', 'sunday_export', 'cliente_editado_ok', 'pedido_ce' ) ); ?>
+                <?php $url_chips_limpa = remove_query_arg( array( 'acerto', 'pedidos_ok', 'cancelado_ok', 'retorno_ok', 'pedido_ret_est', 'retificado_ok', 'pedido_ret', 'sunday_export', 'cliente_editado_ok', 'pedido_ce' ) ); ?>
                 <div class="sunday-fin-row" style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #f1f5f9;">
                     <div class="sunday-fin-chips">
                         <strong style="margin-right:4px; color:#0f172a;">📅 Período Rápido:</strong>
@@ -2000,6 +2019,9 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                                         $url_conf_ret = wp_nonce_url( add_query_arg( 'confirmar_retorno_estoque', $p_id ), 'sunday_retorno_estoque_' . $p_id );
                                     ?>
                                         <a href="<?php echo esc_url( $url_conf_ret ); ?>" class="button button-small" style="margin-top:3px; border-color:#16a34a; color:#15803d;">✅ Confirmar Retorno ao Estoque</a>
+                                        <?php if ( ! $is_cancelado ) : ?>
+                                            <div style="font-size:10px; color:#b45309; margin-top:2px;">ℹ️ Devolução parcial: ajustar SKU manualmente no Woo após conferir.</div>
+                                        <?php endif; ?>
                                     <?php endif; ?>
                                 </div>
                             <?php elseif ( $dev_pend_est === 'conferido' ) : ?>
