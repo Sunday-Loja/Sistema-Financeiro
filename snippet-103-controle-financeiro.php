@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 15:24:42
+ * Modificado em: 2026-12-04 15:30:43
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -724,7 +724,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                            FROM {$tabela_orders} o {$join_sql} {$where_sql}";
 
         // 1. Totais por dia e status (em 1 query SQL sobre pedidos únicos)
-        $sql_dia = "SELECT DATE(DATE_SUB(o_flt.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o_flt.status, COUNT(*) AS qtd, SUM(o_flt.total_amount) AS soma
+        $sql_dia = "SELECT DATE(DATE_SUB(o_flt.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o_flt.status, COUNT(*) AS qtd, SUM(ROUND(o_flt.total_amount, 2)) AS soma
                     FROM ({$sub_orders_flt}) o_flt
                     GROUP BY dia, o_flt.status ORDER BY dia ASC";
         $rows_dia = ! empty( $params ) ? $wpdb->get_results( $wpdb->prepare( $sql_dia, $params ) ) : $wpdb->get_results( $sql_dia );
@@ -761,7 +761,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                                 ELSE 'L1'
                             END AS area_lbl,
                             COUNT(*) AS qtd,
-                            SUM(o_flt.total_amount) AS soma
+                            SUM(ROUND(o_flt.total_amount, 2)) AS soma
                      FROM (
                          SELECT o_base.id, o_base.total_amount, o_base.customer_id,
                                 (SELECT pm_a.meta_value
