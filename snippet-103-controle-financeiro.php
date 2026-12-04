@@ -3,8 +3,8 @@
  * Snippet ID: 103
  * Titulo: Controle financeiro
  * Status: Ativo
- * Escopo: admin
- * Modificado em: 2026-12-04 12:23:20
+ * Escopo: global
+ * Modificado em: 2026-12-04 12:50:58
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -190,6 +190,8 @@ function registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor, $forma_pag
     }
 
     add_post_meta( $pedido_id, '_transacao_pagamento', $transacao, false );
+    $pedido->add_meta_data( '_transacao_pagamento', $transacao, false );
+    $pedido->save_meta_data();
 
     $nota_partes = array();
     if ( ! empty( $instituicao ) ) {
@@ -468,6 +470,8 @@ function sunday_processar_upload_comprovantes( $pedido_id, $field_name = 'compro
             );
             add_post_meta( $pedido_id, '_comprovante_pagamento_sunday', $meta_item, false );
             if ( $pedido ) {
+                $pedido->add_meta_data( '_comprovante_pagamento_sunday', $meta_item, false );
+                $pedido->save_meta_data();
                 $kb = max( 1, (int) round( $bytes / 1024 ) );
                 $pedido->add_order_note( sprintf( '📎 COMPROVANTE ANEXADO: %s (%d KB) enviado por %s.', $meta_item['nome_orig'], $kb, $op_nome ) );
             }
@@ -2391,6 +2395,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 $resumo_estornado = sunday_obter_texto_resumo_pagamentos( $pid_cancel );
                 $soma_estornada   = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_estornar ) );
                 delete_post_meta( $pid_cancel, '_transacao_pagamento' );
+                $p_cancel->delete_meta_data( '_transacao_pagamento' );
                 delete_post_meta( $pid_cancel, '_resumo_pagamentos_sunday' );
                 $p_cancel->delete_meta_data( '_resumo_pagamentos_sunday' );
                 $p_cancel->set_payment_method_title( '' );
@@ -2555,6 +2560,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     $alocar_restante    = $total_a_pagar_final;
 
                     delete_post_meta( $pedido_id, '_transacao_pagamento' );
+                    $pedido->delete_meta_data( '_transacao_pagamento' );
                     foreach ( $pgs_antes_acerto as $pg_ant ) {
                         $v_ant = floatval( $pg_ant['valor'] ?? 0 );
                         if ( $v_ant <= 0 ) continue;
@@ -2563,6 +2569,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                             $nova_trans = $pg_ant;
                             $nova_trans['valor'] = $v_manter;
                             add_post_meta( $pedido_id, '_transacao_pagamento', $nova_trans, false );
+                            $pedido->add_meta_data( '_transacao_pagamento', $nova_trans, false );
                             $alocar_restante = max( 0.0, round( $alocar_restante - $v_manter, 2 ) );
                         }
                     }
@@ -2598,6 +2605,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 }
 
                 delete_post_meta( $pedido_id, '_pedido_lider_acerto' );
+                $pedido->delete_meta_data( '_pedido_lider_acerto' );
 
                 // Processa comprovantes / extratos anexados (se houver)
                 sunday_processar_upload_comprovantes( $pedido_id, 'comprovantes_pagamento' );
@@ -2766,6 +2774,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 }
 
                 delete_post_meta( $pid_lote, '_pedido_lider_acerto' );
+                $pedido_lote->delete_meta_data( '_pedido_lider_acerto' );
                 if ( $idx_ped === 0 ) {
                     sunday_processar_upload_comprovantes( $pid_lote, 'comprovantes_pagamento' );
                 } else {
@@ -2773,8 +2782,10 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     $comps_lider = sunday_listar_comprovantes_pedido( $pedidos_validos[0]->get_id() );
                     if ( ! empty( $comps_lider ) ) {
                         delete_post_meta( $pid_lote, '_comprovante_pagamento_sunday' );
+                        $pedido_lote->delete_meta_data( '_comprovante_pagamento_sunday' );
                         foreach ( $comps_lider as $c_item ) {
                             add_post_meta( $pid_lote, '_comprovante_pagamento_sunday', $c_item, false );
+                            $pedido_lote->add_meta_data( '_comprovante_pagamento_sunday', $c_item, false );
                         }
                     }
                 }
@@ -4199,6 +4210,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
 
             // 2. Remove os registros antigos de _transacao_pagamento e grava os corrigidos
             delete_post_meta( $pedido_id, '_transacao_pagamento' );
+            $pedido->delete_meta_data( '_transacao_pagamento' );
             foreach ( $novos_pagamentos as $forma => $val ) {
                 if ( $val > 0 ) {
                     $transacao = array(
@@ -4208,25 +4220,30 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                         'usuario_id'      => get_current_user_id(),
                     );
                     add_post_meta( $pedido_id, '_transacao_pagamento', $transacao, false );
+                    $pedido->add_meta_data( '_transacao_pagamento', $transacao, false );
                 }
             }
             if ( $dep_bradesco > 0 ) {
-                add_post_meta( $pedido_id, '_transacao_pagamento', array(
+                $t_brad = array(
                     'valor'           => floatval( $dep_bradesco ),
                     'forma_pagamento' => 'Depósito',
                     'instituicao'     => 'Bradesco',
                     'data_utc'        => current_time( 'mysql', 1 ),
                     'usuario_id'      => get_current_user_id(),
-                ), false );
+                );
+                add_post_meta( $pedido_id, '_transacao_pagamento', $t_brad, false );
+                $pedido->add_meta_data( '_transacao_pagamento', $t_brad, false );
             }
             if ( $dep_itau > 0 ) {
-                add_post_meta( $pedido_id, '_transacao_pagamento', array(
+                $t_itau = array(
                     'valor'           => floatval( $dep_itau ),
                     'forma_pagamento' => 'Depósito',
                     'instituicao'     => 'Itaú',
                     'data_utc'        => current_time( 'mysql', 1 ),
                     'usuario_id'      => get_current_user_id(),
-                ), false );
+                );
+                add_post_meta( $pedido_id, '_transacao_pagamento', $t_itau, false );
+                $pedido->add_meta_data( '_transacao_pagamento', $t_itau, false );
             }
 
             // 3. Atualiza resumo no HPOS (para Bling e Dashboard) e processa comprovantes anexados
