@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-04 15:38:45
+ * Modificado em: 2026-12-05 10:38:04
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -488,8 +488,11 @@ function sunday_processar_upload_comprovantes( $pedido_id, $field_name = 'compro
 /**
  * 9. Verifica se o usuário atual pode visualizar o pedido na fila do Financeiro.
  */
-function verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario ) {
-    if ( ! $pedido || ! $usuario || ! sunday_usuario_pode_acessar_financeiro( $usuario ) ) {
+function verificar_permissao_visualizacao_pedido_diaadia( $pedido, $usuario = null ) {
+    if ( ! $usuario ) {
+        $usuario = wp_get_current_user();
+    }
+    if ( ! $pedido || ! $usuario || ! $usuario->exists() || ! sunday_usuario_pode_acessar_financeiro( $usuario ) ) {
         return false;
     }
     if ( sunday_usuario_tem_visao_global_financeiro( $usuario ) ) {
@@ -1457,7 +1460,9 @@ add_action( 'admin_init', function() {
  * 13. Renderiza a página de listagem ULTRA-RÁPIDA: Financeiro > Pedidos para Acerto.
  */
 function renderizar_pagina_listagem_financeiro_diaadia() {
-    $resultado       = sunday_consultar_pedidos_financeiro_filtrados( array( 'incluir_analytics' => true ) );
+    $usuario_atual     = wp_get_current_user();
+    $eh_apenas_estoque = sunday_usuario_eh_apenas_estoque( $usuario_atual );
+    $resultado         = sunday_consultar_pedidos_financeiro_filtrados( array( 'incluir_analytics' => true ) );
     $analytics       = $resultado['analytics'];
     $order_ids       = $resultado['order_ids'];
     $total_registros = $resultado['total_registros'];
@@ -1528,7 +1533,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 Financeiro — Controle de Recebimentos e Caixa
             </h1>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <?php if ( ! sunday_usuario_eh_apenas_estoque() ) : ?>
+                <?php if ( ! $eh_apenas_estoque ) : ?>
                     <a href="<?php echo esc_url( admin_url( 'admin.php?page=financeiro-loja-venda-direta' ) ); ?>" class="button button-primary" style="background:#7c3aed; border-color:#7c3aed; font-weight:700;">
                         🏪 + Nova Venda Direta da Loja
                     </a>
@@ -1888,7 +1893,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
             <thead>
             <tr>
                 <th class="check-column">
-                    <?php if ( ! sunday_usuario_eh_apenas_estoque() ) : ?>
+                    <?php if ( ! $eh_apenas_estoque ) : ?>
                         <input type="checkbox" id="cb-select-all-financeiro"/>
                     <?php endif; ?>
                 </th>
@@ -1944,7 +1949,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 ?>
                     <tr>
                         <th class="check-column">
-                            <?php if ( ! $is_concluido && ! $is_cancelado && ! sunday_usuario_eh_apenas_estoque() ) : ?>
+                            <?php if ( ! $is_concluido && ! $is_cancelado && ! $eh_apenas_estoque ) : ?>
                                 <input type="checkbox" class="pedido-checkbox" value="<?php echo esc_attr( $p_id ); ?>" data-saldo="<?php echo esc_attr( $p_saldo ); ?>"/>
                             <?php endif; ?>
                         </th>
@@ -1983,14 +1988,14 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                         </td>
                         <td>
                             <?php if ( ! $is_concluido && ! $is_cancelado ) : ?>
-                                <?php if ( ! sunday_usuario_eh_apenas_estoque() ) : ?>
+                                <?php if ( ! $eh_apenas_estoque ) : ?>
                                     <a href="<?php echo esc_url( $url_acerto_ind ); ?>" class="button button-small button-primary">Receber / Acerto</a>
                                 <?php else : ?>
                                     <span style="font-size:11px; color:#64748b;"><em>Aguardando acerto no caixa da Loja</em></span>
                                 <?php endif; ?>
                                 <?php if ( $resumo_pg !== '—' ) : ?>
                                     <div style="font-size:11px; color:#475569; margin-top:3px;"><?php echo esc_html( $resumo_pg ); ?></div>
-                                    <?php if ( $is_parcial && ! sunday_usuario_eh_apenas_estoque() && ( $visao_global || sunday_pedido_no_mes_atual( $pedido ) ) ) :
+                                    <?php if ( $is_parcial && ! $eh_apenas_estoque && ( $visao_global || sunday_pedido_no_mes_atual( $pedido ) ) ) :
                                         $url_ret_parcial = admin_url( 'admin.php?page=financeiro-loja-retificar&pedido_id=' . $p_id );
                                     ?>
                                         <div style="margin-top:3px;">
@@ -2002,7 +2007,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                                 <span style="font-size:11.5px; color:#991b1b; font-weight:600;">❌ Cancelado (<?php echo esc_html( $motivo_dev_row ?: 'Sem motivo' ); ?>)</span>
                             <?php else : ?>
                                 <span style="font-size:11.5px; color:#15803d; font-weight:600;">✅ <?php echo esc_html( $resumo_pg ); ?></span>
-                                <?php if ( ! sunday_usuario_eh_apenas_estoque() ) :
+                                <?php if ( ! $eh_apenas_estoque ) :
                                     if ( $visao_global || sunday_pedido_no_mes_atual( $pedido ) ) :
                                         $url_retificar = admin_url( 'admin.php?page=financeiro-loja-retificar&pedido_id=' . $p_id );
                                 ?>
@@ -2077,7 +2082,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         <?php endif; ?>
 
         <!-- BARRA FLUTUANTE COM RESUMO DOS PEDIDOS SELECIONADOS -->
-        <?php if ( ! sunday_usuario_eh_apenas_estoque() ) : ?>
+        <?php if ( ! $eh_apenas_estoque ) : ?>
         <div class="sunday-fin-summary-bar">
             <div>
                 <span id="contador-selecionados" style="font-weight:700; color:#38bdf8;">0</span> pedido(s) selecionado(s) |
