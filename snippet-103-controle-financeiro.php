@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-05 12:12:26
+ * Modificado em: 2026-12-05 12:14:20
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -946,6 +946,7 @@ add_action( 'admin_init', function() {
         if ( $order_ret ) {
             $u_ret        = wp_get_current_user();
             $num_ret_qs   = (string) $order_ret->get_order_number();
+            $GLOBALS['sunday_processando_retorno_estoque'] = true;
             $is_cancel_st = ( $order_ret->get_status() === 'cancelado-loja' );
             $tipo_retorno = $is_cancel_st ? 'cancelado' : 'parcial';
 
