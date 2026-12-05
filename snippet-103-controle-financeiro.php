@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-05 11:51:03
+ * Modificado em: 2026-12-05 12:12:26
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -4257,6 +4257,8 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> É obrigatório informar o motivo da retificação para fins de auditoria.</p></div></div>';
         } elseif ( $novo_desconto > $valor_bruto_val + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> O desconto informado (R$ ' . esc_html( number_format( $novo_desconto, 2, ',', '.' ) ) . ') não pode ser maior que o valor bruto do pedido (R$ ' . esc_html( number_format( $valor_bruto_val, 2, ',', '.' ) ) . ').</p></div></div>';
+        } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $novo_desconto > $desconto_antes_val + 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Segurança Anti-Fraude):</strong> Este pedido já estava <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja não podem aumentar o desconto após a quitação (desconto atual: R$ ' . esc_html( number_format( $desconto_antes_val, 2, ',', '.' ) ) . '). Para conceder desconto adicional em venda já concluída, solicite à Gerência/Admin.</p></div></div>';
         } elseif ( $total_novo <= 0.005 && ! ( sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && ! sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe pelo menos uma forma de pagamento com valor maior que R$ 0,00. Apenas a Gerência/Admin pode zerar e reabrir um pedido.</p></div></div>';
         } elseif ( $total_novo > $liquido_previsto + 0.01 ) {
