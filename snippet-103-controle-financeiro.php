@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-05 10:38:04
+ * Modificado em: 2026-12-05 11:51:03
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -722,128 +722,151 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     );
 
     if ( ! empty( $args['incluir_analytics'] ) ) {
-        // Subquery com pedidos únicos após filtros (evita multiplicação de SUM() por JOINs de meta ou busca)
+        // Materializa pedidos únicos filtrados 1 única vez em TEMPORARY TABLE na sessão MySQL (P1-2),
+        // evitando reexecutar JOINs pesados em iot_postmeta 6 vezes no bloco de analytics.
         $sub_orders_flt = "SELECT DISTINCT o.id, o.status, o.total_amount, o.date_created_gmt, o.customer_id
                            FROM {$tabela_orders} o {$join_sql} {$where_sql}";
 
-        // 1. Totais por dia e status (em 1 query SQL sobre pedidos únicos)
-        $sql_dia = "SELECT DATE(DATE_SUB(o_flt.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o_flt.status, COUNT(*) AS qtd, SUM(ROUND(o_flt.total_amount, 2)) AS soma
-                    FROM ({$sub_orders_flt}) o_flt
-                    GROUP BY dia, o_flt.status ORDER BY dia ASC";
-        $rows_dia = ! empty( $params ) ? $wpdb->get_results( $wpdb->prepare( $sql_dia, $params ) ) : $wpdb->get_results( $sql_dia );
-
-        foreach ( (array) $rows_dia as $r ) {
-            if ( $r->status === 'wc-cancelado-loja' ) {
-                continue;
-            }
-            $dia   = $r->dia ?: 'Sem data';
-            $soma  = (float) $r->soma;
-            $qtd   = (int) $r->qtd;
-            $analytics['total_valor'] += $soma;
-            if ( $r->status === 'wc-completed' ) {
-                $analytics['qtd_concluidos'] += $qtd;
+        $tmp_tbl   = 'tmp_sunday_flt_' . wp_rand( 100000, 999999 );
+        $tmp_criou = false;
+        $wpdb->query( "DROP TEMPORARY TABLE IF EXISTS {$tmp_tbl}" );
+        $sql_tmp_create = "CREATE TEMPORARY TABLE {$tmp_tbl} (
+            id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            status VARCHAR(30) NOT NULL,
+            total_amount DECIMAL(26,8) NOT NULL DEFAULT 0,
+            date_created_gmt DATETIME NULL,
+            customer_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            KEY idx_status (status)
+        ) ENGINE=InnoDB";
+        if ( $wpdb->query( $sql_tmp_create ) !== false ) {
+            $sql_insert_tmp = "INSERT IGNORE INTO {$tmp_tbl} (id, status, total_amount, date_created_gmt, customer_id) {$sub_orders_flt}";
+            $ins_res        = ! empty( $params ) ? $wpdb->query( $wpdb->prepare( $sql_insert_tmp, $params ) ) : $wpdb->query( $sql_insert_tmp );
+            if ( $ins_res !== false ) {
+                $tmp_criou = true;
             } else {
-                $analytics['qtd_pendentes'] += $qtd;
-            }
-            if ( ! isset( $analytics['por_dia'][ $dia ] ) ) {
-                $analytics['por_dia'][ $dia ] = array( 'total' => 0.0, 'concluido' => 0.0, 'pendente' => 0.0, 'qtd' => 0 );
-            }
-            $analytics['por_dia'][ $dia ]['total'] += $soma;
-            $analytics['por_dia'][ $dia ]['qtd']   += $qtd;
-            if ( $r->status === 'wc-completed' ) {
-                $analytics['por_dia'][ $dia ]['concluido'] += $soma;
-            } else {
-                $analytics['por_dia'][ $dia ]['pendente'] += $soma;
+                $wpdb->query( "DROP TEMPORARY TABLE IF EXISTS {$tmp_tbl}" );
             }
         }
 
-        // 2. Totais por Área (Loja 1, Loja 3, L2) — alinha fallback de customer_id com o filtro e exclui cancelados pela loja
-        $sql_area = "SELECT CASE
-                                WHEN NULLIF(area_raw, '') IS NOT NULL THEN area_raw
-                                WHEN o_flt.customer_id IN ({$ids_l3_sql}) THEN 'L3'
-                                ELSE 'L1'
-                            END AS area_lbl,
-                            COUNT(*) AS qtd,
-                            SUM(ROUND(o_flt.total_amount, 2)) AS soma
-                     FROM (
-                         SELECT o_base.id, o_base.total_amount, o_base.customer_id,
-                                (SELECT pm_a.meta_value
-                                 FROM {$tabela_meta} pm_a
-                                 WHERE pm_a.post_id = o_base.id AND pm_a.meta_key = '_area_pedido'
-                                 ORDER BY pm_a.meta_id DESC LIMIT 1) AS area_raw
-                         FROM ({$sub_orders_flt}) o_base
-                         WHERE o_base.status != 'wc-cancelado-loja'
-                     ) o_flt
-                     GROUP BY area_lbl ORDER BY soma DESC";
-        $rows_area = ! empty( $params ) ? $wpdb->get_results( $wpdb->prepare( $sql_area, $params ) ) : $wpdb->get_results( $sql_area );
-        foreach ( (array) $rows_area as $ra ) {
-            $analytics['por_area'][ $ra->area_lbl ] = array( 'total' => (float) $ra->soma, 'qtd' => (int) $ra->qtd );
-        }
+        $fonte_orders     = $tmp_criou ? $tmp_tbl : "({$sub_orders_flt})";
+        $params_analytics = $tmp_criou ? array() : $params;
 
-        // 3. Pagamentos registrados (_transacao_pagamento) no período — exclui cancelados pela loja
-        $sql_pg = "SELECT pm_pg.meta_value
-                   FROM ({$sub_orders_flt}) o_flt
-                   INNER JOIN {$tabela_meta} pm_pg ON (o_flt.id = pm_pg.post_id AND pm_pg.meta_key = '_transacao_pagamento')
-                   WHERE o_flt.status != 'wc-cancelado-loja'";
-        $rows_pg = ! empty( $params ) ? $wpdb->get_col( $wpdb->prepare( $sql_pg, $params ) ) : $wpdb->get_col( $sql_pg );
-        foreach ( (array) $rows_pg as $raw_pg ) {
-            $pg = maybe_unserialize( $raw_pg );
-            if ( is_array( $pg ) && ! empty( $pg['valor'] ) ) {
-                $val_pg   = (float) $pg['valor'];
-                $forma_pg = $pg['forma_pagamento'] ?? '';
-                $analytics['total_recebido'] += $val_pg;
-                if ( $forma_pg === 'Depósito' ) {
-                    $chave = ( ( $pg['instituicao'] ?? '' ) === 'Itaú' ) ? 'Depósito (Itaú)' : 'Depósito (Bradesco)';
-                    $analytics['por_modalidade'][ $chave ] = ( $analytics['por_modalidade'][ $chave ] ?? 0.0 ) + $val_pg;
-                } elseif ( isset( $analytics['por_modalidade'][ $forma_pg ] ) ) {
-                    $analytics['por_modalidade'][ $forma_pg ] += $val_pg;
-                } elseif ( $val_pg > 0 ) {
-                    $analytics['por_modalidade']['Outros'] = ( $analytics['por_modalidade']['Outros'] ?? 0.0 ) + $val_pg;
+        try {
+            // 1. Totais por dia e status (em 1 query SQL sobre pedidos únicos)
+            $sql_dia  = "SELECT DATE(DATE_SUB(o_flt.date_created_gmt, INTERVAL 3 HOUR)) AS dia, o_flt.status, COUNT(*) AS qtd, SUM(ROUND(o_flt.total_amount, 2)) AS soma
+                         FROM {$fonte_orders} o_flt
+                         GROUP BY dia, o_flt.status ORDER BY dia ASC";
+            $rows_dia = ! empty( $params_analytics ) ? $wpdb->get_results( $wpdb->prepare( $sql_dia, $params_analytics ) ) : $wpdb->get_results( $sql_dia );
+
+            foreach ( (array) $rows_dia as $r ) {
+                if ( $r->status === 'wc-cancelado-loja' ) {
+                    continue;
+                }
+                $dia   = $r->dia ?: 'Sem data';
+                $soma  = (float) $r->soma;
+                $qtd   = (int) $r->qtd;
+                $analytics['total_valor'] += $soma;
+                if ( $r->status === 'wc-completed' ) {
+                    $analytics['qtd_concluidos'] += $qtd;
+                } else {
+                    $analytics['qtd_pendentes'] += $qtd;
+                }
+                if ( ! isset( $analytics['por_dia'][ $dia ] ) ) {
+                    $analytics['por_dia'][ $dia ] = array( 'total' => 0.0, 'concluido' => 0.0, 'pendente' => 0.0, 'qtd' => 0 );
+                }
+                $analytics['por_dia'][ $dia ]['total'] += $soma;
+                $analytics['por_dia'][ $dia ]['qtd']   += $qtd;
+                if ( $r->status === 'wc-completed' ) {
+                    $analytics['por_dia'][ $dia ]['concluido'] += $soma;
+                } else {
+                    $analytics['por_dia'][ $dia ]['pendente'] += $soma;
                 }
             }
-        }
 
-        // 4. Descontos aplicados (fees negativas) no período — exclui cancelados pela loja
-        $tabela_items    = "{$wpdb->prefix}woocommerce_order_items";
-        $tabela_itemmeta = "{$wpdb->prefix}woocommerce_order_itemmeta";
-        $sql_desc = "SELECT SUM(ABS(CAST(im.meta_value AS DECIMAL(12,2))))
-                     FROM ({$sub_orders_flt}) o_flt
-                     INNER JOIN {$tabela_items} oi ON (o_flt.id = oi.order_id AND oi.order_item_type = 'fee' AND oi.order_item_name NOT LIKE 'Devolu%')
-                     INNER JOIN {$tabela_itemmeta} im ON (oi.order_item_id = im.order_item_id AND im.meta_key = '_line_total' AND CAST(im.meta_value AS DECIMAL(12,2)) < 0)
-                     WHERE o_flt.status != 'wc-cancelado-loja'";
-        $soma_desc = ! empty( $params ) ? $wpdb->get_var( $wpdb->prepare( $sql_desc, $params ) ) : $wpdb->get_var( $sql_desc );
-        $analytics['total_descontos'] = (float) $soma_desc;
+            // 2. Totais por Área (Loja 1, Loja 3, L2) — alinha fallback de customer_id com o filtro e exclui cancelados pela loja
+            $sql_area  = "SELECT CASE
+                                     WHEN NULLIF(area_raw, '') IS NOT NULL THEN area_raw
+                                     WHEN o_flt.customer_id IN ({$ids_l3_sql}) THEN 'L3'
+                                     ELSE 'L1'
+                                 END AS area_lbl,
+                                 COUNT(*) AS qtd,
+                                 SUM(ROUND(o_flt.total_amount, 2)) AS soma
+                          FROM (
+                              SELECT o_base.id, o_base.total_amount, o_base.customer_id,
+                                     (SELECT pm_a.meta_value
+                                      FROM {$tabela_meta} pm_a
+                                      WHERE pm_a.post_id = o_base.id AND pm_a.meta_key = '_area_pedido'
+                                      ORDER BY pm_a.meta_id DESC LIMIT 1) AS area_raw
+                              FROM {$fonte_orders} o_base
+                              WHERE o_base.status != 'wc-cancelado-loja'
+                          ) o_flt
+                          GROUP BY area_lbl ORDER BY soma DESC";
+            $rows_area = ! empty( $params_analytics ) ? $wpdb->get_results( $wpdb->prepare( $sql_area, $params_analytics ) ) : $wpdb->get_results( $sql_area );
+            foreach ( (array) $rows_area as $ra ) {
+                $analytics['por_area'][ $ra->area_lbl ] = array( 'total' => (float) $ra->soma, 'qtd' => (int) $ra->qtd );
+            }
 
-        // 5. Total de Mercadoria Retirada Direto da Loja no período — exclui cancelados pela loja
-        $sql_mloja = "SELECT SUM(CAST(COALESCE((
-                          SELECT pm_ml.meta_value
-                          FROM {$tabela_meta} pm_ml
-                          WHERE pm_ml.post_id = o_flt.id AND pm_ml.meta_key = '_valor_mercadoria_loja'
-                          ORDER BY pm_ml.meta_id DESC LIMIT 1
-                      ), 0) AS DECIMAL(12,2)))
-                      FROM ({$sub_orders_flt}) o_flt
-                      WHERE o_flt.status != 'wc-cancelado-loja'";
-        $soma_mloja = ! empty( $params ) ? $wpdb->get_var( $wpdb->prepare( $sql_mloja, $params ) ) : $wpdb->get_var( $sql_mloja );
-        $analytics['total_mercadoria_loja'] = (float) $soma_mloja;
+            // 3. Pagamentos registrados (_transacao_pagamento) no período + pagamentos em abertos em 1 única query
+            $sql_pg  = "SELECT o_flt.status, pm_pg.meta_value
+                        FROM {$fonte_orders} o_flt
+                        INNER JOIN {$tabela_meta} pm_pg ON (o_flt.id = pm_pg.post_id AND pm_pg.meta_key = '_transacao_pagamento')
+                        WHERE o_flt.status != 'wc-cancelado-loja'";
+            $rows_pg = ! empty( $params_analytics ) ? $wpdb->get_results( $wpdb->prepare( $sql_pg, $params_analytics ) ) : $wpdb->get_results( $sql_pg );
+            $pago_em_abertos = 0.0;
+            foreach ( (array) $rows_pg as $row_pg ) {
+                $pg = maybe_unserialize( $row_pg->meta_value );
+                if ( is_array( $pg ) && ! empty( $pg['valor'] ) ) {
+                    $val_pg   = (float) $pg['valor'];
+                    $forma_pg = $pg['forma_pagamento'] ?? '';
+                    $analytics['total_recebido'] += $val_pg;
+                    if ( $forma_pg === 'Depósito' ) {
+                        $chave = ( ( $pg['instituicao'] ?? '' ) === 'Itaú' ) ? 'Depósito (Itaú)' : 'Depósito (Bradesco)';
+                        $analytics['por_modalidade'][ $chave ] = ( $analytics['por_modalidade'][ $chave ] ?? 0.0 ) + $val_pg;
+                    } elseif ( isset( $analytics['por_modalidade'][ $forma_pg ] ) ) {
+                        $analytics['por_modalidade'][ $forma_pg ] += $val_pg;
+                    } elseif ( $val_pg > 0 ) {
+                        $analytics['por_modalidade']['Outros'] = ( $analytics['por_modalidade']['Outros'] ?? 0.0 ) + $val_pg;
+                    }
+                    if ( $row_pg->status === 'wc-liberado' || $row_pg->status === 'wc-pago-aguardando-r' ) {
+                        $pago_em_abertos += $val_pg;
+                    }
+                }
+            }
 
-        // Calcula Saldo Pendente considerando apenas pedidos ainda em aberto (liberado / parcial) MENOS o que já foi pago parcialmente neles
-        $soma_abertos = 0.0;
-        foreach ( $analytics['por_dia'] as $d_info ) {
-            $soma_abertos += (float) $d_info['pendente'];
-        }
-        $sql_pg_abertos = "SELECT pm_pga.meta_value
-                           FROM ({$sub_orders_flt}) o_flt
-                           INNER JOIN {$tabela_meta} pm_pga ON (o_flt.id = pm_pga.post_id AND pm_pga.meta_key = '_transacao_pagamento')
-                           WHERE o_flt.status IN ('wc-liberado', 'wc-pago-aguardando-r')";
-        $rows_pga = ! empty( $params ) ? $wpdb->get_col( $wpdb->prepare( $sql_pg_abertos, $params ) ) : $wpdb->get_col( $sql_pg_abertos );
-        $pago_em_abertos = 0.0;
-        foreach ( (array) $rows_pga as $raw_pga ) {
-            $pga = maybe_unserialize( $raw_pga );
-            if ( is_array( $pga ) && ! empty( $pga['valor'] ) ) {
-                $pago_em_abertos += (float) $pga['valor'];
+            // 4. Descontos aplicados (fees negativas) no período — exclui cancelados pela loja
+            $tabela_items    = "{$wpdb->prefix}woocommerce_order_items";
+            $tabela_itemmeta = "{$wpdb->prefix}woocommerce_order_itemmeta";
+            $sql_desc  = "SELECT SUM(ABS(CAST(im.meta_value AS DECIMAL(12,2))))
+                          FROM {$fonte_orders} o_flt
+                          INNER JOIN {$tabela_items} oi ON (o_flt.id = oi.order_id AND oi.order_item_type = 'fee' AND oi.order_item_name NOT LIKE 'Devolu%')
+                          INNER JOIN {$tabela_itemmeta} im ON (oi.order_item_id = im.order_item_id AND im.meta_key = '_line_total' AND CAST(im.meta_value AS DECIMAL(12,2)) < 0)
+                          WHERE o_flt.status != 'wc-cancelado-loja'";
+            $soma_desc = ! empty( $params_analytics ) ? $wpdb->get_var( $wpdb->prepare( $sql_desc, $params_analytics ) ) : $wpdb->get_var( $sql_desc );
+            $analytics['total_descontos'] = (float) $soma_desc;
+
+            // 5. Total de Mercadoria Retirada Direto da Loja no período — exclui cancelados pela loja
+            $sql_mloja  = "SELECT SUM(CAST(COALESCE((
+                               SELECT pm_ml.meta_value
+                               FROM {$tabela_meta} pm_ml
+                               WHERE pm_ml.post_id = o_flt.id AND pm_ml.meta_key = '_valor_mercadoria_loja'
+                               ORDER BY pm_ml.meta_id DESC LIMIT 1
+                           ), 0) AS DECIMAL(12,2)))
+                           FROM {$fonte_orders} o_flt
+                           WHERE o_flt.status != 'wc-cancelado-loja'";
+            $soma_mloja = ! empty( $params_analytics ) ? $wpdb->get_var( $wpdb->prepare( $sql_mloja, $params_analytics ) ) : $wpdb->get_var( $sql_mloja );
+            $analytics['total_mercadoria_loja'] = (float) $soma_mloja;
+
+            // Calcula Saldo Pendente considerando apenas pedidos ainda em aberto (liberado / parcial) MENOS o que já foi pago parcialmente neles
+            $soma_abertos = 0.0;
+            foreach ( $analytics['por_dia'] as $d_info ) {
+                $soma_abertos += (float) $d_info['pendente'];
+            }
+            $analytics['total_pendente'] = max( 0.0, $soma_abertos - $pago_em_abertos );
+        } finally {
+            if ( $tmp_criou ) {
+                $wpdb->query( "DROP TEMPORARY TABLE IF EXISTS {$tmp_tbl}" );
             }
         }
-        $analytics['total_pendente'] = max( 0.0, $soma_abertos - $pago_em_abertos );
     }
 
     return array(
