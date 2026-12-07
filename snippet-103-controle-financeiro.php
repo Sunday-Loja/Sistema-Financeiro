@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 15:57:50
+ * Modificado em: 2026-12-07 16:11:51
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2818,8 +2818,10 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         }
                     }
 
-                    update_post_meta( $pedido_id, '_valor_estorno_sinal_devolucao', $diferenca_estornar );
-                    $pedido->update_meta_data( '_valor_estorno_sinal_devolucao', $diferenca_estornar );
+                    $estorno_anterior  = floatval( get_post_meta( $pedido_id, '_valor_estorno_sinal_devolucao', true ) );
+                    $estorno_acumulado = round( $estorno_anterior + $diferenca_estornar, 2 );
+                    update_post_meta( $pedido_id, '_valor_estorno_sinal_devolucao', $estorno_acumulado );
+                    $pedido->update_meta_data( '_valor_estorno_sinal_devolucao', $estorno_acumulado );
                     $pedido->add_order_note( sprintf(
                         '💸 ESTORNO DE SINAL POR DEVOLUÇÃO (%s): O cliente havia pago R$ %s de sinal anteriormente. Com a devolução de peças, o valor final do pedido reduziu para R$ %s. O caixa devolveu R$ %s em dinheiro/estorno ao cliente no balcão.',
                         $operador_nome,
@@ -4118,6 +4120,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 $fee_merc->set_tax_status( 'none' );
                 $order->add_item( $fee_merc );
 
+                $desconto_val = min( $desconto_val, round( $valor_mercadoria + $frete_val, 2 ) );
                 if ( $desconto_val > 0 ) {
                     $fee_desc = new WC_Order_Item_Fee();
                     $fee_desc->set_name( 'Desconto de Venda' . ( ! empty( $motivo_desc_vd ) ? ' - ' . $motivo_desc_vd : '' ) );
