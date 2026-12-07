@@ -4991,7 +4991,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                             <th style="width:170px;"><label for="ret_desconto" style="color:#b91c1c;">🏷️ (-) Desconto (R$)</label></th>
                             <td>
                                 <input type="text" name="ret_desconto" id="ret_desconto" value="<?php echo esc_attr( number_format( $desconto_atual, 2, ',', '.' ) ); ?>" class="ret-calc">
-                                <p class="description">Desconto atual: <strong>R$ <?php echo number_format( $desconto_atual, 2, ',', '.' ); ?></strong>. Zere ou ajuste se precisar corrigir.</p>
+                                <p class="description">Desconto atual: <strong>R$ <?php echo number_format( $desconto_atual, 2, ',', '.' ); ?></strong>. Zere ou ajuste se precisar corrigir.<?php if ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) ) : ?> <span style="color:#b45309;">(Em pedidos Concluídos, o perfil Loja pode reduzir/zerar o desconto, mas não aumentar.)</span><?php endif; ?></p>
                             </td>
                         </tr>
                     </table>
@@ -5058,6 +5058,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
         const valorSemDesconto = <?php echo json_encode( (float) $valor_sem_desconto ); ?>;
         const statusOriginal   = <?php echo json_encode( (string) $pedido->get_status() ); ?>;
         const ehVisaoGlobal    = <?php echo json_encode( (bool) sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) ); ?>;
+        const descontoOriginal = <?php echo json_encode( (float) $desconto_atual ); ?>;
         const limpar = (v) => {
             if (!v) return 0;
             const n = parseFloat(v.replace('R$', '').trim().replace(/\./g, '').replace(',', '.'));
@@ -5174,6 +5175,14 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             const descN = limpar(document.getElementById('ret_desconto').value);
             if (descN > valorSemDesconto + 0.01) {
                 abrirRetAviso('🏷️ Desconto Acima do Valor do Pedido', 'O desconto informado (<strong>' + fmt(descN) + '</strong>) não pode ser maior que o valor bruto do pedido (<strong>' + fmt(valorSemDesconto) + '</strong>).', document.getElementById('ret_desconto'));
+                return;
+            }
+            if (statusOriginal === 'completed' && !ehVisaoGlobal && descN > descontoOriginal + 0.01) {
+                abrirRetAviso(
+                    '🔒 Desconto Bloqueado em Pedido Concluído',
+                    'Este pedido já está <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja não podem aumentar o desconto após a quitação (desconto atual: <strong>' + fmt(descontoOriginal) + '</strong>).<br><br>Para conceder desconto adicional em venda já concluída, solicite à Gerência/Admin.',
+                    document.getElementById('ret_desconto')
+                );
                 return;
             }
             const liquidoNovo = Math.max(0, valorSemDesconto - descN);
