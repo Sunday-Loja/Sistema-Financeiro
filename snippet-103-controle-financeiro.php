@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 12:02:54
+ * Modificado em: 2026-12-07 15:19:44
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1190,7 +1190,7 @@ add_action( 'admin_init', function() {
                 }
 
                 $cont_total_csv++;
-                $p_total        = (float) $pedido->get_total();
+                $p_total        = round( (float) $pedido->get_total(), 2 );
                 $p_pagos        = listar_pagamentos_de_pedido_diaadia( $p_id );
                 $p_ja_pago      = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0; }, $p_pagos ) );
                 $status_slug    = $pedido->get_status();
@@ -1341,7 +1341,7 @@ add_action( 'admin_init', function() {
             continue;
         }
         $p_id           = $pedido->get_id();
-        $p_total        = (float) $pedido->get_total();
+        $p_total        = round( (float) $pedido->get_total(), 2 );
         $p_desconto     = sunday_obter_total_desconto_acerto( $pedido );
         $p_merc_loja    = sunday_obter_valor_mercadoria_loja( $p_id );
         $p_origem       = get_post_meta( $p_id, '_origem_venda', true ) === 'loja_direta' ? 'Venda Direta Loja' : ( $p_merc_loja > 0 ? 'Estoque + Loja' : 'Estoque Central' );
@@ -2054,7 +2054,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
             <?php if ( ! empty( $pedidos_pagina ) ) : ?>
                 <?php foreach ( $pedidos_pagina as $pedido ) :
                     $p_id           = $pedido->get_id();
-                    $p_total        = (float) $pedido->get_total();
+                    $p_total        = round( (float) $pedido->get_total(), 2 );
                     $p_pagos        = listar_pagamentos_de_pedido_diaadia( $p_id );
                     $p_ja_pago      = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0; }, $p_pagos ) );
                     $status_slug    = $pedido->get_status();
@@ -3105,7 +3105,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 wp_die( '🔒 Bloqueio de Segurança: Você não tem permissão para acessar pedido de outra loja.', 'Acesso Negado', array( 'response' => 403, 'back_link' => true ) );
             }
             $pedidos_obj[]        = $pedido;
-            $valor_total_pedidos += (float) $pedido->get_total();
+            $valor_total_pedidos += round( (float) $pedido->get_total(), 2 );
             $pagamentos_do_pedido = listar_pagamentos_de_pedido_diaadia( $pedido_id );
             $total_ja_pago       += array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0; }, $pagamentos_do_pedido ) );
         }
@@ -3147,7 +3147,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         <?php endif; ?>
                     </td>
                     <td><strong><?php echo esc_html( get_post_meta( $pedido->get_id(), '_area_pedido', true ) ?: '—' ); ?></strong></td>
-                    <td><strong>R$ <?php echo number_format( (float) $pedido->get_total(), 2, ',', '.' ); ?></strong></td>
+                    <td><strong>R$ <?php echo number_format( round( (float) $pedido->get_total(), 2 ), 2, ',', '.' ); ?></strong></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
