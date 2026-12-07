@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 15:35:32
+ * Modificado em: 2026-12-07 15:43:40
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1192,6 +1192,7 @@ add_action( 'admin_init', function() {
             if ( empty( $order_ids ) ) {
                 break;
             }
+            update_meta_cache( 'post', array_map( 'intval', $order_ids ) );
 
             foreach ( $order_ids as $p_id ) {
                 $pedido = wc_get_order( (int) $p_id );
@@ -1229,7 +1230,10 @@ add_action( 'admin_init', function() {
 
                 $cliente_manual = get_post_meta( $p_id, '_cliente_manual', true );
                 $cliente_nome   = $cliente_manual ?: $pedido->get_formatted_billing_full_name();
-                $area_nome      = get_post_meta( $p_id, '_area_pedido', true ) ?: '—';
+                $area_nome      = get_post_meta( $p_id, '_area_pedido', true );
+                if ( empty( $area_nome ) ) {
+                    $area_nome = function_exists( 'sunday_inferir_area_pedido' ) ? sunday_inferir_area_pedido( $pedido ) : '—';
+                }
                 $data_criacao   = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
                 $resumo_pg      = sunday_obter_texto_resumo_pagamentos( $p_id );
                 $p_troca        = 0.0;
@@ -1345,6 +1349,9 @@ add_action( 'admin_init', function() {
         'Troca de Mercadoria' => 0.0,
     );
 
+    if ( ! empty( $order_ids ) ) {
+        update_meta_cache( 'post', array_map( 'intval', $order_ids ) );
+    }
     foreach ( $order_ids as $oid ) {
         $pedido = wc_get_order( (int) $oid );
         if ( ! $pedido ) {
@@ -1394,7 +1401,10 @@ add_action( 'admin_init', function() {
 
         $cliente_manual = get_post_meta( $p_id, '_cliente_manual', true );
         $cliente_nome   = $cliente_manual ?: $pedido->get_formatted_billing_full_name();
-        $area_nome      = get_post_meta( $p_id, '_area_pedido', true ) ?: '—';
+        $area_nome      = get_post_meta( $p_id, '_area_pedido', true );
+        if ( empty( $area_nome ) ) {
+            $area_nome = function_exists( 'sunday_inferir_area_pedido' ) ? sunday_inferir_area_pedido( $pedido ) : '—';
+        }
         $data_criacao   = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
         $resumo_pg      = sunday_obter_texto_resumo_pagamentos( $p_id );
 
@@ -1634,6 +1644,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
 
     $pedidos_pagina = array();
     if ( ! empty( $order_ids ) ) {
+        update_meta_cache( 'post', array_map( 'intval', $order_ids ) );
         foreach ( $order_ids as $oid ) {
             $p_obj = wc_get_order( (int) $oid );
             if ( $p_obj ) {
@@ -2139,7 +2150,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                             }
                             ?>
                         </td>
-                        <td><strong><?php echo esc_html( get_post_meta( $p_id, '_area_pedido', true ) ?: '—' ); ?></strong></td>
+                        <td><strong><?php $area_row = get_post_meta( $p_id, '_area_pedido', true ); echo esc_html( ! empty( $area_row ) ? $area_row : ( function_exists( 'sunday_inferir_area_pedido' ) ? sunday_inferir_area_pedido( $pedido ) : '—' ) ); ?></strong></td>
                         <td><strong>R$ <?php echo number_format( $p_total, 2, ',', '.' ); ?></strong></td>
                         <td style="color:#15803d; font-weight:600;">R$ <?php echo number_format( $p_ja_pago, 2, ',', '.' ); ?></td>
                         <td style="color:<?php echo $p_saldo > 0 ? '#b91c1c' : '#64748b'; ?>; font-weight:700;">R$ <?php echo number_format( $p_saldo, 2, ',', '.' ); ?></td>
