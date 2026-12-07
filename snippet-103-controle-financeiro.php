@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 10:37:39
+ * Modificado em: 2026-12-07 11:25:40
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2836,14 +2836,19 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 return;
             }
 
+            $valor_troca_lote   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
+            $motivo_troca_lote  = sanitize_text_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+            $troca_destino_lote = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
+
             $pagamentos_recebidos_agora = array(
-                'Dinheiro' => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
-                'Depósito' => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
-                'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
-                'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-                'Crédito'  => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
-                'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
-                'Cheque'   => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
+                'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
+                'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
+                'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
+                'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
+                'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
+                'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                'Troca de Mercadoria' => $valor_troca_lote,
             );
             $total_pago_agora = array_sum( array_values( $pagamentos_recebidos_agora ) );
 
@@ -2865,6 +2870,18 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     $s_ped               = max( 0.0, round( (float) $p_obj->get_total() - $pago_ant, 2 ) );
                     $saldos_lote[ $pid ] = $s_ped;
                     $saldo_total_lote    = round( $saldo_total_lote + $s_ped, 2 );
+                }
+            }
+
+            if ( $valor_troca_lote > 0.005 ) {
+                $verif_cli_troca_lote = sunday_verificar_mesmo_cliente_lote( $pedidos_validos );
+                if ( empty( $verif_cli_troca_lote['mesmo_cliente'] ) ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>🔒 Bloqueio de Segurança:</strong> Troca de Mercadoria em lote é permitida apenas quando todos os pedidos pertencem ao <strong>mesmo cliente</strong> (' . esc_html( $verif_cli_troca_lote['motivo_bloqueio'] ) . ').</p></div></div>';
+                    return;
+                }
+                if ( empty( $motivo_troca_lote ) ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong> no lote, é obrigatório descrever a(s) peça(s) ou pedido de origem.</p></div></div>';
+                    return;
                 }
             }
 
@@ -2976,6 +2993,21 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         foreach ( $comps_lider as $c_item ) {
                             add_post_meta( $pid_lote, '_comprovante_pagamento_sunday', $c_item, false );
                             $pedido_lote->add_meta_data( '_comprovante_pagamento_sunday', $c_item, false );
+                        }
+                    }
+                }
+                if ( $valor_troca_lote > 0.005 ) {
+                    update_post_meta( $pid_lote, '_motivo_troca_mercadoria', $motivo_troca_lote );
+                    update_post_meta( $pid_lote, '_troca_destino', $troca_destino_lote );
+                    $pedido_lote->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_lote );
+                    $pedido_lote->update_meta_data( '_troca_destino', $troca_destino_lote );
+                    if ( $idx_ped === 0 ) {
+                        if ( $troca_destino_lote === 'estoque' ) {
+                            update_post_meta( $pid_lote, '_troca_pendente_estoque', '1' );
+                            $pedido_lote->update_meta_data( '_troca_pendente_estoque', '1' );
+                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — ESTOQUE): Crédito total de R$ %s registrado por %s. Peça(s): %s. [Aguardando conferência física no Estoque]', $ids_formatados, number_format( $valor_troca_lote, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
+                        } else {
+                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — LOJA): Crédito total de R$ %s registrado por %s. Peça(s): %s. [Troca pela Loja — Estoque ciente]', $ids_formatados, number_format( $valor_troca_lote, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
                         }
                     }
                 }
@@ -3305,13 +3337,14 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                                 </div>
                             </td>
                         </tr>
-                        <?php if ( count( $pedidos_obj ) === 1 ) : ?>
+                        <?php if ( count( $pedidos_obj ) === 1 || ! empty( $lote_cliente_info['mesmo_cliente'] ) ) : ?>
                         <tr style="background:#f0f9ff; border-top:2px solid #bae6fd;">
                             <th scope="row"><label for="pagto_troca" style="color:#0369a1;">🔄 Troca de Mercadoria</label></th>
                             <td>
                                 <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                     <input type="text" name="pagto_troca" id="pagto_troca" value="0" step="0.01" class="calc-input" style="border-color:#38bdf8; font-weight:700; color:#0369a1;">
                                     <button type="button" class="button btn-preencher-saldo" data-target="pagto_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button>
+                                    <button type="button" id="btn-limpar-troca" class="button" style="font-size:11px; padding:2px 8px; height:30px; color:#64748b;" title="Zerar valor e descrição da troca">Limpar</button>
                                 </div>
                                 <div style="margin-top:8px; max-width:520px; background:#fff; border:1px solid #bae6fd; border-radius:6px; padding:10px;">
                                     <div style="font-size:12px; font-weight:600; color:#0369a1; margin-bottom:4px;">🔎 Buscar produto do site (SKU ou nome) para sugerir valor:</div>
@@ -3328,6 +3361,11 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                                     </div>
                                 </div>
                             </td>
+                        </tr>
+                        <?php else : ?>
+                        <tr style="background:#f8fafc;">
+                            <th scope="row" style="color:#64748b;">🔄 Troca de Mercadoria</th>
+                            <td style="color:#64748b; font-size:12px;">🔒 Troca em lote disponível apenas quando todos os pedidos pertencem ao <strong>mesmo cliente</strong>.</td>
                         </tr>
                         <?php endif; ?>
                         <tr>
@@ -3547,10 +3585,13 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     const vMLoja = elMLoja ? limparValorMoeda(elMLoja.value) : 0;
                     const vDev   = elDev ? limparValorMoeda(elDev.value) : 0;
 
-                    // Base de mercadoria (não aplica desconto sobre frete atual nem frete de acertos anteriores)
-                    const baseMercadoria = Math.max(0, saldoDevedorBase - freteExistenteBase + vMLoja - vDev);
+                    const elTroca7 = document.getElementById('pagto_troca');
+                    const vTroca7  = elTroca7 ? limparValorMoeda(elTroca7.value) : 0;
+
+                    // Base de mercadoria (não aplica desconto sobre frete nem sobre o crédito de troca)
+                    const baseMercadoria = Math.max(0, saldoDevedorBase - freteExistenteBase + vMLoja - vDev - vTroca7);
                     const desconto7      = Math.round(baseMercadoria * 0.07 * 100) / 100;
-                    const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete) * 100) / 100);
+                    const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete - vTroca7) * 100) / 100);
 
                     // Confirma antes de zerar outras formas de pagamento já preenchidas (P2-7)
                     const outrasFormas = ['pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'];
@@ -3626,13 +3667,26 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                                         if (elD) elD.value = elD.value.trim() ? (elD.value.trim() + ' + ' + labelItem) : labelItem;
                                         elResML.style.display = 'none';
                                         elBuscaML.value = '';
-                                        atualizarCalculos();
+                                        calcularTudo();
                                     };
                                     elResML.appendChild(row);
                                 });
                                 elResML.style.display = 'block';
                             });
                     }, 280);
+                });
+            }
+
+            const btnLimparTr = document.getElementById('btn-limpar-troca');
+            if (btnLimparTr) {
+                btnLimparTr.addEventListener('click', function() {
+                    const elT = document.getElementById('pagto_troca');
+                    const elM = document.getElementById('motivo_troca');
+                    const elB = document.getElementById('busca_produto_troca');
+                    if (elT) elT.value = formatarMoedaDisplay(0);
+                    if (elM) elM.value = '';
+                    if (elB) elB.value = '';
+                    calcularTudo();
                 });
             }
 
@@ -3665,10 +3719,12 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                                     row.onclick = () => {
                                         const elT = document.getElementById('pagto_troca');
                                         const elM = document.getElementById('motivo_troca');
-                                        if (elT) elT.value = formatarMoedaDisplay(item.preco);
-                                        if (elM) elM.value = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                        if (elT) elT.value = formatarMoedaDisplay(limparValorMoeda(elT.value) + Number(item.preco || 0));
+                                        const labelItem = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                        if (elM) elM.value = elM.value.trim() ? (elM.value.trim() + ' + ' + labelItem) : labelItem;
                                         elResTroca.style.display = 'none';
-                                        atualizarCalculos();
+                                        elBuscaTroca.value = '';
+                                        calcularTudo();
                                     };
                                     elResTroca.appendChild(row);
                                 });
@@ -4195,6 +4251,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                                     <div style="display:flex; gap:6px; align-items:center;">
                                         <input type="text" name="pagto_troca" id="vd_troca" value="0" class="vd-calc" style="border-color:#38bdf8; font-weight:700; color:#0369a1;">
                                         <button type="button" class="button btn-vd-preencher-saldo" data-target="vd_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button>
+                                        <button type="button" id="btn-vd-limpar-troca" class="button" style="font-size:11px; padding:2px 8px; height:30px; color:#64748b;" title="Zerar valor e descrição da troca">Limpar</button>
                                     </div>
                                     <div style="margin-top:8px; background:#fff; border:1px solid #bae6fd; border-radius:6px; padding:8px;">
                                         <input type="text" id="vd_busca_produto_troca" placeholder="🔎 Buscar produto por SKU ou nome..." style="width:100%;" autocomplete="off">
@@ -4334,8 +4391,11 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 const elDin    = document.getElementById('vd_dinheiro');
                 const vMerc    = limpar(elMerc.value);
                 const vFrete   = limpar(elFrete.value);
-                const desc7    = Math.round(vMerc * 0.07 * 100) / 100;
-                const liq      = Math.max(0, Math.round((vMerc - desc7 + vFrete) * 100) / 100);
+                const elTrVd7  = document.getElementById('vd_troca');
+                const vTroca7  = elTrVd7 ? limpar(elTrVd7.value) : 0;
+                const baseVd7  = Math.max(0, vMerc - vTroca7);
+                const desc7    = Math.round(baseVd7 * 0.07 * 100) / 100;
+                const liq      = Math.max(0, Math.round((vMerc - vTroca7 - desc7 + vFrete) * 100) / 100);
                 // Confirma antes de zerar outras formas de pagamento já preenchidas na Venda Direta (P2-7)
                 const outrasFormasVd = ['vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque'];
                 const temOutroValorVd = outrasFormasVd.some(id => {
@@ -4451,13 +4511,25 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                                     if (elD) elD.value = elD.value.trim() ? (elD.value.trim() + ' + ' + labelItem) : labelItem;
                                     elVdResPecas.style.display = 'none';
                                     elVdBuscaPecas.value = '';
-                                    recalc();
+                                    recalcular();
                                 };
                                 elVdResPecas.appendChild(row);
                             });
                             elVdResPecas.style.display = 'block';
                         });
                 }, 280);
+            });
+        }
+        const btnVdLimparTr = document.getElementById('btn-vd-limpar-troca');
+        if (btnVdLimparTr) {
+            btnVdLimparTr.addEventListener('click', function() {
+                const elT = document.getElementById('vd_troca');
+                const elM = document.getElementById('vd_motivo_troca');
+                const elB = document.getElementById('vd_busca_produto_troca');
+                if (elT) elT.value = fmt(0);
+                if (elM) elM.value = '';
+                if (elB) elB.value = '';
+                recalcular();
             });
         }
         const elVdBuscaTr = document.getElementById('vd_busca_produto_troca');
@@ -4488,10 +4560,12 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                                 row.onclick = () => {
                                     const elT = document.getElementById('vd_troca');
                                     const elM = document.getElementById('vd_motivo_troca');
-                                    if (elT) elT.value = fmt(item.preco);
-                                    if (elM) elM.value = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                    if (elT) elT.value = fmt(limpar(elT.value) + Number(item.preco || 0));
+                                    const labelItem = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                    if (elM) elM.value = elM.value.trim() ? (elM.value.trim() + ' + ' + labelItem) : labelItem;
                                     elVdResTr.style.display = 'none';
-                                    recalc();
+                                    elVdBuscaTr.value = '';
+                                    recalcular();
                                 };
                                 elVdResTr.appendChild(row);
                             });
