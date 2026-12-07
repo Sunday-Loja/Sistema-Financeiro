@@ -4865,6 +4865,14 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 add_post_meta( $pedido_id, '_transacao_pagamento', $t_itau, false );
                 $pedido->add_meta_data( '_transacao_pagamento', $t_itau, false );
             }
+            if ( (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 ) <= 0.005 ) {
+                delete_post_meta( $pedido_id, '_motivo_troca_mercadoria' );
+                $pedido->delete_meta_data( '_motivo_troca_mercadoria' );
+                delete_post_meta( $pedido_id, '_troca_destino' );
+                $pedido->delete_meta_data( '_troca_destino' );
+                delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
+                $pedido->delete_meta_data( '_troca_pendente_estoque' );
+            }
 
             // 3. Atualiza resumo no HPOS (para Bling e Dashboard) e processa comprovantes anexados
             sunday_processar_upload_comprovantes( $pedido_id, 'comprovantes_pagamento' );
