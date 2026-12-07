@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 15:43:40
+ * Modificado em: 2026-12-07 15:57:50
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2062,7 +2062,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         </script>
 
         <div style="overflow-x:auto;">
-        <table class="wp-list-table widefat fixed striped" style="min-width:980px;">
+        <table class="wp-list-table widefat fixed striped" style="min-width:760px;">
             <thead>
             <tr>
                 <th class="check-column">
@@ -3951,11 +3951,12 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     const vFret = document.getElementById('add_frete') ? limparValorMoeda(document.getElementById('add_frete').value) : 0;
                     const vMLoj = document.getElementById('add_mercadoria_loja') ? limparValorMoeda(document.getElementById('add_mercadoria_loja').value) : 0;
                     const vDev  = devCampo ? limparValorMoeda(devCampo.value) : 0;
+                    const escHtml  = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
                     const mDescTxt = descMotivo ? descMotivo.value.trim() : '';
-                    if (vDesc > 0) itensHtml.push('<div style="color:#b91c1c;"><strong>🏷️ Desconto:</strong> -' + formatarMoedaDisplay(vDesc) + (mDescTxt ? ' <em>(' + mDescTxt + ')</em>' : '') + '</div>');
+                    if (vDesc > 0) itensHtml.push('<div style="color:#b91c1c;"><strong>🏷️ Desconto:</strong> -' + formatarMoedaDisplay(vDesc) + (mDescTxt ? ' <em>(' + escHtml(mDescTxt) + ')</em>' : '') + '</div>');
                     if (vFret > 0) itensHtml.push('<div><strong>🚚 Frete Adicional:</strong> +' + formatarMoedaDisplay(vFret) + '</div>');
                     if (vMLoj > 0) itensHtml.push('<div style="color:#6d28d9;"><strong>🏪 Mercadoria da Loja:</strong> +' + formatarMoedaDisplay(vMLoj) + '</div>');
-                    if (vDev > 0)  itensHtml.push('<div style="color:#9a3412;"><strong>↩️ Devolução de Item:</strong> -' + formatarMoedaDisplay(vDev) + '</div>');
+                    if (vDev > 0)  itensHtml.push('<div style="color:#9a3412;"><strong>↩️ Devolução de Item:</strong> -' + formatarMoedaDisplay(vDev) + ' <span style="display:block; font-size:11px; color:#b45309;">ℹ️ Lembrete: devolução parcial exige ajuste manual de SKU no estoque após conferência.</span></div>');
                     const compInput = document.getElementById('comprovantes_pagamento');
                     if (compInput && compInput.files && compInput.files.length > 0) {
                         itensHtml.push('<div style="color:#1d4ed8;"><strong>📎 Comprovante(s) anexado(s):</strong> ' + compInput.files.length + ' arquivo(s)</div>');
