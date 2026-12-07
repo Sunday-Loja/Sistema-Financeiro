@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 10:28:55
+ * Modificado em: 2026-12-07 10:37:39
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -3175,7 +3175,13 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         </tr>
                         <tr>
                             <th scope="row"><label for="desc_mercadoria_loja">📝 Obs. Peças da Loja</label></th>
-                            <td><input type="text" name="desc_mercadoria_loja" id="desc_mercadoria_loja" value="" placeholder="Ex: 2 fios da vitrine" style="width:100%;"></td>
+                            <td>
+                                    <input type="text" name="desc_mercadoria_loja" id="desc_mercadoria_loja" value="" placeholder="Ex: 2 fios da vitrine" style="width:100%;">
+                                    <div style="margin-top:6px;">
+                                        <input type="text" id="busca_produto_mloja" placeholder="🔎 Opcional: buscar produto do site (SKU ou nome) para preencher valor e peça..." style="width:100%; font-size:12px;" autocomplete="off">
+                                        <div id="resultados_produto_mloja" style="display:none; margin-top:4px; border:1px solid #cbd5e1; border-radius:4px; max-height:140px; overflow-y:auto; background:#fff;"></div>
+                                    </div>
+                                </td>
                         </tr>
                         <tr>
                             <th scope="row"><label for="devolucao_itens" style="color:#9a3412;">↩️ (-) Devolução / Item Cancelado</label></th>
@@ -3586,6 +3592,50 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             }
 
             // Atalho rápido: Botão = Saldo para preencher o valor restante na modalidade escolhida (P3-1)
+            // Busca AJAX opcional de produto para Mercadoria Retirada da Loja (Acerto)
+            const elBuscaML = document.getElementById('busca_produto_mloja');
+            const elResML   = document.getElementById('resultados_produto_mloja');
+            if (elBuscaML && elResML) {
+                let timerML = null;
+                const nonceML = <?php echo wp_json_encode( wp_create_nonce( 'sunday_buscar_produto_troca' ) ); ?>;
+                elBuscaML.addEventListener('input', function() {
+                    clearTimeout(timerML);
+                    const q = this.value.trim();
+                    if (q.length < 2) { elResML.style.display = 'none'; elResML.innerHTML = ''; return; }
+                    timerML = setTimeout(() => {
+                        fetch(ajaxurl + '?action=sunday_buscar_produto_troca&_ajax_nonce=' + encodeURIComponent(nonceML) + '&q=' + encodeURIComponent(q))
+                            .then(r => r.json())
+                            .then(resp => {
+                                elResML.innerHTML = '';
+                                if (!resp.success || !resp.data || !resp.data.length) {
+                                    elResML.innerHTML = '<div style="padding:6px 8px; color:#64748b; font-size:12px;">Nenhum produto encontrado.</div>';
+                                    elResML.style.display = 'block';
+                                    return;
+                                }
+                                resp.data.forEach(item => {
+                                    const row = document.createElement('div');
+                                    row.style.cssText = 'padding:6px 8px; cursor:pointer; border-bottom:1px solid #f1f5f9; font-size:12px;';
+                                    row.textContent = (item.sku ? '[' + item.sku + '] ' : '') + item.nome + ' — ' + formatarMoedaDisplay(item.preco);
+                                    row.onmouseenter = () => { row.style.background = '#f5f3ff'; };
+                                    row.onmouseleave = () => { row.style.background = '#fff'; };
+                                    row.onclick = () => {
+                                        const elV = document.getElementById('add_mercadoria_loja');
+                                        const elD = document.getElementById('desc_mercadoria_loja');
+                                        if (elV) elV.value = formatarMoedaDisplay(limparValorMoeda(elV.value) + Number(item.preco || 0));
+                                        const labelItem = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                        if (elD) elD.value = elD.value.trim() ? (elD.value.trim() + ' + ' + labelItem) : labelItem;
+                                        elResML.style.display = 'none';
+                                        elBuscaML.value = '';
+                                        atualizarCalculos();
+                                    };
+                                    elResML.appendChild(row);
+                                });
+                                elResML.style.display = 'block';
+                            });
+                    }, 280);
+                });
+            }
+
             // Busca AJAX de produto por SKU ou nome (Troca de Mercadoria - Acerto)
             const elBuscaTroca = document.getElementById('busca_produto_troca');
             const elResTroca   = document.getElementById('resultados_produto_troca');
@@ -4089,7 +4139,13 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                         </tr>
                         <tr>
                             <th><label for="desc_pecas">Peças Retiradas da Loja</label></th>
-                            <td><input type="text" name="desc_pecas" id="desc_pecas" placeholder="Ex: 3 fios pedra vitrine + fechos" style="width:100%;"></td>
+                            <td>
+                                <input type="text" name="desc_pecas" id="desc_pecas" placeholder="Ex: 3 fios pedra vitrine + fechos" style="width:100%;">
+                                <div style="margin-top:6px;">
+                                    <input type="text" id="vd_busca_produto_pecas" placeholder="🔎 Opcional: buscar produto do site (SKU ou nome) para somar valor e descrição..." style="width:100%; font-size:12px;" autocomplete="off">
+                                    <div id="vd_resultados_produto_pecas" style="display:none; margin-top:4px; border:1px solid #cbd5e1; border-radius:4px; max-height:140px; overflow-y:auto; background:#fff;"></div>
+                                </div>
+                            </td>
                         </tr>
                         <tr>
                             <th><label for="valor_mercadoria_direta" style="color:#6d28d9;">🏪 Valor Mercadoria (R$) *</label></th>
@@ -4362,6 +4418,48 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
         document.getElementById('vd-modal-close').onclick  = () => { vdModal.style.display = 'none'; };
         document.getElementById('vd-modal-voltar').onclick = () => { vdModal.style.display = 'none'; };
 
+        const elVdBuscaPecas = document.getElementById('vd_busca_produto_pecas');
+        const elVdResPecas   = document.getElementById('vd_resultados_produto_pecas');
+        if (elVdBuscaPecas && elVdResPecas) {
+            let tVdPecas = null;
+            const nVdPecas = <?php echo wp_json_encode( wp_create_nonce( 'sunday_buscar_produto_troca' ) ); ?>;
+            elVdBuscaPecas.addEventListener('input', function() {
+                clearTimeout(tVdPecas);
+                const q = this.value.trim();
+                if (q.length < 2) { elVdResPecas.style.display = 'none'; elVdResPecas.innerHTML = ''; return; }
+                tVdPecas = setTimeout(() => {
+                    fetch(ajaxurl + '?action=sunday_buscar_produto_troca&_ajax_nonce=' + encodeURIComponent(nVdPecas) + '&q=' + encodeURIComponent(q))
+                        .then(r => r.json())
+                        .then(resp => {
+                            elVdResPecas.innerHTML = '';
+                            if (!resp.success || !resp.data || !resp.data.length) {
+                                elVdResPecas.innerHTML = '<div style="padding:6px 8px; color:#64748b; font-size:12px;">Nenhum produto encontrado.</div>';
+                                elVdResPecas.style.display = 'block';
+                                return;
+                            }
+                            resp.data.forEach(item => {
+                                const row = document.createElement('div');
+                                row.style.cssText = 'padding:6px 8px; cursor:pointer; border-bottom:1px solid #f1f5f9; font-size:12px;';
+                                row.textContent = (item.sku ? '[' + item.sku + '] ' : '') + item.nome + ' — ' + fmt(item.preco);
+                                row.onmouseenter = () => { row.style.background = '#f5f3ff'; };
+                                row.onmouseleave = () => { row.style.background = '#fff'; };
+                                row.onclick = () => {
+                                    const elV = document.getElementById('valor_mercadoria_direta');
+                                    const elD = document.getElementById('desc_pecas');
+                                    if (elV) elV.value = fmt(limpar(elV.value) + Number(item.preco || 0));
+                                    const labelItem = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                    if (elD) elD.value = elD.value.trim() ? (elD.value.trim() + ' + ' + labelItem) : labelItem;
+                                    elVdResPecas.style.display = 'none';
+                                    elVdBuscaPecas.value = '';
+                                    recalc();
+                                };
+                                elVdResPecas.appendChild(row);
+                            });
+                            elVdResPecas.style.display = 'block';
+                        });
+                }, 280);
+            });
+        }
         const elVdBuscaTr = document.getElementById('vd_busca_produto_troca');
         const elVdResTr   = document.getElementById('vd_resultados_produto_troca');
         if (elVdBuscaTr && elVdResTr) {
