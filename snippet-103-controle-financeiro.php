@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-05 12:14:20
+ * Modificado em: 2026-12-07 10:28:55
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -29,6 +29,51 @@ function limpar_valor_moeda_php( $valorFormatado ) {
     $valorLimpo = str_replace( ',', '.', $valorLimpo );
     return max( 0.0, (float) $valorLimpo );
 }
+
+/**
+ * 0.5. Busca AJAX de produto por SKU ou nome para preencher Troca de Mercadoria.
+ */
+add_action( 'wp_ajax_sunday_buscar_produto_troca', function() {
+    check_ajax_referer( 'sunday_buscar_produto_troca', '_ajax_nonce' );
+    if ( ! current_user_can( 'edit_shop_orders' ) || ! function_exists( 'sunday_usuario_pode_acessar_financeiro' ) || ! sunday_usuario_pode_acessar_financeiro() ) {
+        wp_send_json_error( array( 'msg' => 'Sem permissão.' ), 403 );
+    }
+    $termo = sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) );
+    if ( mb_strlen( $termo ) < 2 ) {
+        wp_send_json_success( array() );
+    }
+    global $wpdb;
+    $like = '%' . $wpdb->esc_like( $termo ) . '%';
+    $ids  = $wpdb->get_col(
+        $wpdb->prepare(
+            "SELECT DISTINCT p.ID
+             FROM {$wpdb->posts} p
+             LEFT JOIN {$wpdb->postmeta} pm_sku ON (pm_sku.post_id = p.ID AND pm_sku.meta_key = '_sku')
+             WHERE p.post_type IN ('product', 'product_variation')
+               AND p.post_status = 'publish'
+               AND (p.post_title LIKE %s OR pm_sku.meta_value LIKE %s)
+             ORDER BY (pm_sku.meta_value = %s) DESC, p.ID DESC
+             LIMIT 12",
+            $like, $like, $termo
+        )
+    );
+    $itens = array();
+    foreach ( (array) $ids as $pid ) {
+        $prod = wc_get_product( (int) $pid );
+        if ( ! $prod ) continue;
+        $preco = (float) $prod->get_price();
+        if ( $preco <= 0 ) {
+            $preco = (float) $prod->get_regular_price();
+        }
+        $itens[] = array(
+            'id'    => $prod->get_id(),
+            'sku'   => (string) $prod->get_sku(),
+            'nome'  => wp_strip_all_tags( $prod->get_name() ),
+            'preco' => round( $preco, 2 ),
+        );
+    }
+    wp_send_json_success( $itens );
+} );
 
 /**
  * 1. Registra o menu "Financeiro" para Administrador, Dono, Estoque e Lojista.
@@ -702,6 +747,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     $analytics = array(
         'total_valor'        => 0.0,
         'total_recebido'     => 0.0,
+        'total_trocas'       => 0.0,
         'total_descontos'       => 0.0,
         'total_mercadoria_loja' => 0.0,
         'total_pendente'        => 0.0,
@@ -718,6 +764,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
             'Depósito (Bradesco)' => 0.0,
             'Depósito (Itaú)'     => 0.0,
             'Cheque'              => 0.0,
+            'Troca de Mercadoria' => 0.0,
         ),
     );
 
@@ -818,14 +865,19 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                 if ( is_array( $pg ) && ! empty( $pg['valor'] ) ) {
                     $val_pg   = (float) $pg['valor'];
                     $forma_pg = $pg['forma_pagamento'] ?? '';
-                    $analytics['total_recebido'] += $val_pg;
-                    if ( $forma_pg === 'Depósito' ) {
-                        $chave = ( ( $pg['instituicao'] ?? '' ) === 'Itaú' ) ? 'Depósito (Itaú)' : 'Depósito (Bradesco)';
-                        $analytics['por_modalidade'][ $chave ] = ( $analytics['por_modalidade'][ $chave ] ?? 0.0 ) + $val_pg;
-                    } elseif ( isset( $analytics['por_modalidade'][ $forma_pg ] ) ) {
-                        $analytics['por_modalidade'][ $forma_pg ] += $val_pg;
-                    } elseif ( $val_pg > 0 ) {
-                        $analytics['por_modalidade']['Outros'] = ( $analytics['por_modalidade']['Outros'] ?? 0.0 ) + $val_pg;
+                    if ( $forma_pg === 'Troca de Mercadoria' ) {
+                        $analytics['total_trocas'] += $val_pg;
+                        $analytics['por_modalidade']['Troca de Mercadoria'] = ( $analytics['por_modalidade']['Troca de Mercadoria'] ?? 0.0 ) + $val_pg;
+                    } else {
+                        $analytics['total_recebido'] += $val_pg;
+                        if ( $forma_pg === 'Depósito' ) {
+                            $chave = ( ( $pg['instituicao'] ?? '' ) === 'Itaú' ) ? 'Depósito (Itaú)' : 'Depósito (Bradesco)';
+                            $analytics['por_modalidade'][ $chave ] = ( $analytics['por_modalidade'][ $chave ] ?? 0.0 ) + $val_pg;
+                        } elseif ( isset( $analytics['por_modalidade'][ $forma_pg ] ) ) {
+                            $analytics['por_modalidade'][ $forma_pg ] += $val_pg;
+                        } elseif ( $val_pg > 0 ) {
+                            $analytics['por_modalidade']['Outros'] = ( $analytics['por_modalidade']['Outros'] ?? 0.0 ) + $val_pg;
+                        }
                     }
                     if ( $row_pg->status === 'wc-liberado' || $row_pg->status === 'wc-pago-aguardando-r' ) {
                         $pago_em_abertos += $val_pg;
@@ -989,6 +1041,28 @@ add_action( 'admin_init', function() {
             $order_ret->save();
         }
         wp_safe_redirect( remove_query_arg( array( 'confirmar_retorno_estoque', '_wpnonce' ), add_query_arg( array( 'retorno_ok' => $tipo_retorno, 'pedido_ret_est' => $num_ret_qs ) ) ) );
+        exit;
+    }
+
+    // Ação rápida para Estoque/Admin confirmar que recebeu a peça da Troca de Mercadoria no galpão
+    if ( isset( $_GET['page'] ) && $_GET['page'] === 'financeiro-loja' && ! empty( $_GET['confirmar_retorno_troca'] ) ) {
+        if ( ! sunday_usuario_tem_visao_global_financeiro() ) {
+            wp_die( 'Apenas Estoque ou Administração pode confirmar o recebimento físico da troca no estoque.' );
+        }
+        $oid_tr = intval( $_GET['confirmar_retorno_troca'] );
+        check_admin_referer( 'sunday_retorno_troca_' . $oid_tr );
+        $order_tr  = wc_get_order( $oid_tr );
+        $num_tr_qs = (string) $oid_tr;
+        if ( $order_tr ) {
+            $GLOBALS['sunday_processando_retorno_estoque'] = true;
+            $u_tr      = wp_get_current_user();
+            $num_tr_qs = (string) $order_tr->get_order_number();
+            update_post_meta( $oid_tr, '_troca_pendente_estoque', 'conferido' );
+            $order_tr->update_meta_data( '_troca_pendente_estoque', 'conferido' );
+            $order_tr->add_order_note( sprintf( '✅ CONFERÊNCIA DE ESTOQUE (TROCA): Peça(s) da troca recebida(s) fisicamente por %s (%s).', $u_tr->display_name, $u_tr->user_login ) );
+            $order_tr->save();
+        }
+        wp_safe_redirect( remove_query_arg( array( 'confirmar_retorno_troca', '_wpnonce' ), add_query_arg( array( 'retorno_ok' => 'troca', 'pedido_ret_est' => $num_tr_qs ) ) ) );
         exit;
     }
 
@@ -1240,6 +1314,7 @@ add_action( 'admin_init', function() {
         'Depósito (Bradesco)' => 0.0,
         'Depósito (Itaú)'     => 0.0,
         'Cheque'              => 0.0,
+        'Troca de Mercadoria' => 0.0,
     );
 
     foreach ( $order_ids as $oid ) {
@@ -1735,7 +1810,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         }
 
         // Prepara dados do Gráfico 2: Formas de Pagamento (se houver recebimentos) OU Distribuição por Loja/Área
-        $tem_pagamentos_chart = ( $analytics['total_recebido'] > 0 );
+        $tem_pagamentos_chart = ( $analytics['total_recebido'] > 0 || $analytics['total_trocas'] > 0 );
         $chart_rosca_titulo   = $tem_pagamentos_chart ? '💠 Entradas por Forma de Pagamento' : '🏪 Volume de Pedidos por Loja / Área';
         $chart_rosca_labels   = array();
         $chart_rosca_values   = array();
@@ -1789,6 +1864,12 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 <div class="sunday-kpi-label">🏷️ Descontos Concedidos</div>
                 <div class="sunday-kpi-val" style="color:#b45309;">R$ <?php echo number_format( $analytics['total_descontos'], 2, ',', '.' ); ?></div>
                 <div class="sunday-kpi-sub">Abatimentos registrados no acerto</div>
+            </div>
+
+            <div class="sunday-kpi-card" style="border-left:4px solid #0284c7;">
+                <div class="sunday-kpi-label">🔄 Trocas de Mercadoria</div>
+                <div class="sunday-kpi-val" style="color:#0369a1;">R$ <?php echo number_format( $analytics['total_trocas'], 2, ',', '.' ); ?></div>
+                <div class="sunday-kpi-sub">Créditos por troca (não entram no caixa)</div>
             </div>
         </div>
 
@@ -2068,6 +2149,28 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                                 </div>
                             <?php elseif ( $dev_pend_est === 'conferido' ) : ?>
                                 <div style="font-size:10.5px; color:#15803d; margin-top:2px;">✔️ Retorno conferido pelo Estoque</div>
+                            <?php endif; ?>
+                            <?php
+                            $motivo_troca_row = get_post_meta( $p_id, '_motivo_troca_mercadoria', true );
+                            $troca_dest_row   = get_post_meta( $p_id, '_troca_destino', true );
+                            $troca_pend_row   = get_post_meta( $p_id, '_troca_pendente_estoque', true );
+                            if ( ! empty( $motivo_troca_row ) || $troca_pend_row === '1' || $troca_pend_row === 'conferido' ) :
+                            ?>
+                                <div style="font-size:11px; color:#0369a1; font-weight:600; margin-top:3px;">🔄 Troca: <?php echo esc_html( $motivo_troca_row ?: 'Mercadoria trocada' ); ?></div>
+                                <?php if ( $troca_pend_row === '1' ) : ?>
+                                    <div style="margin-top:3px;">
+                                        <span style="display:inline-block; padding:2px 6px; border-radius:4px; background:#e0f2fe; color:#0369a1; font-size:10.5px; font-weight:700;">⚠️ Troca p/ Estoque: Aguardando Conferência</span>
+                                        <?php if ( $visao_global ) :
+                                            $url_conf_tr = wp_nonce_url( add_query_arg( 'confirmar_retorno_troca', $p_id ), 'sunday_retorno_troca_' . $p_id );
+                                        ?>
+                                            <a href="<?php echo esc_url( $url_conf_tr ); ?>" class="button button-small" style="margin-top:3px; border-color:#0284c7; color:#0369a1;">✅ Confirmar Recebimento da Troca</a>
+                                        <?php endif; ?>
+                                    </div>
+                                <?php elseif ( $troca_pend_row === 'conferido' ) : ?>
+                                    <div style="font-size:10.5px; color:#15803d; margin-top:2px;">✔️ Troca conferida pelo Estoque</div>
+                                <?php elseif ( $troca_dest_row === 'loja' ) : ?>
+                                    <div style="font-size:10.5px; color:#6d28d9; margin-top:2px;">🏪🔄 Troca pela Loja (Estoque ciente)</div>
+                                <?php endif; ?>
                             <?php endif; ?>
                             <?php echo sunday_renderizar_badges_comprovantes( $p_id ); ?>
                         </td>
@@ -2538,20 +2641,29 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     return;
                 }
 
+                $valor_troca_ind   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
+                $motivo_troca_ind  = sanitize_text_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+                $troca_destino_ind = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
+                if ( $valor_troca_ind > 0 && empty( $motivo_troca_ind ) ) {
+                    echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong>, é obrigatório descrever a peça ou pedido de origem para auditoria.</p></div></div>';
+                    return;
+                }
+
                 $pagamentos_recebidos_agora = array(
-                    'Dinheiro' => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
-                    'Depósito' => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
-                    'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
-                    'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-                    'Crédito'  => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
-                    'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
-                    'Cheque'   => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                    'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
+                    'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
+                    'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
+                    'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
+                    'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
+                    'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
+                    'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                    'Troca de Mercadoria' => $valor_troca_ind,
                 );
                 $total_pago_agora = array_sum( array_values( $pagamentos_recebidos_agora ) );
 
                 $instituicoes = array(
                     'Depósito' => sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) ),
-                    'Pix'      => '', 'Boleto' => '', 'Crédito' => '', 'Débito' => '', 'Dinheiro' => '', 'Cheque' => '',
+                    'Pix'      => '', 'Boleto' => '', 'Crédito' => '', 'Débito' => '', 'Dinheiro' => '', 'Cheque' => '', 'Troca de Mercadoria' => '',
                 );
 
                 if ( $pagamentos_recebidos_agora['Depósito'] > 0 && empty( $instituicoes['Depósito'] ) ) {
@@ -2654,6 +2766,20 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 $saldo_restante_ped  = max( 0.0, round( $total_a_pagar_final - $pago_antes_acerto, 2 ) );
 
                 if ( $total_pago_agora > 0 ) {
+                    $operador_nome_tr = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                    if ( $valor_troca_ind > 0 ) {
+                        update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ind );
+                        update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ind );
+                        $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ind );
+                        $pedido->update_meta_data( '_troca_destino', $troca_destino_ind );
+                        if ( $troca_destino_ind === 'estoque' ) {
+                            update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
+                            $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
+                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
+                        } else {
+                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
+                        }
+                    }
                     foreach ( $pagamentos_recebidos_agora as $forma => $valor ) {
                         if ( $valor > 0 ) {
                             $instituicao  = $instituicoes[ $forma ] ?? '';
@@ -3173,6 +3299,31 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                                 </div>
                             </td>
                         </tr>
+                        <?php if ( count( $pedidos_obj ) === 1 ) : ?>
+                        <tr style="background:#f0f9ff; border-top:2px solid #bae6fd;">
+                            <th scope="row"><label for="pagto_troca" style="color:#0369a1;">🔄 Troca de Mercadoria</label></th>
+                            <td>
+                                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                    <input type="text" name="pagto_troca" id="pagto_troca" value="0" step="0.01" class="calc-input" style="border-color:#38bdf8; font-weight:700; color:#0369a1;">
+                                    <button type="button" class="button btn-preencher-saldo" data-target="pagto_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button>
+                                </div>
+                                <div style="margin-top:8px; max-width:520px; background:#fff; border:1px solid #bae6fd; border-radius:6px; padding:10px;">
+                                    <div style="font-size:12px; font-weight:600; color:#0369a1; margin-bottom:4px;">🔎 Buscar produto do site (SKU ou nome) para sugerir valor:</div>
+                                    <input type="text" id="busca_produto_troca" placeholder="Digite SKU ou nome da peça (mín. 2 letras)..." style="width:100%;" autocomplete="off">
+                                    <div id="resultados_produto_troca" style="display:none; margin-top:4px; border:1px solid #cbd5e1; border-radius:4px; max-height:160px; overflow-y:auto; background:#fff;"></div>
+                                    <div style="margin-top:8px;">
+                                        <label for="motivo_troca" style="font-size:12px; font-weight:600;">Descrição da Troca / Pedido de Origem (obrigatório se &gt; R$ 0,00):</label><br>
+                                        <input type="text" name="motivo_troca" id="motivo_troca" placeholder="Ex: Troca referente ao pedido #491800 — SKU / peça" style="width:100%; margin-top:3px;">
+                                    </div>
+                                    <div style="margin-top:8px; font-size:12px;">
+                                        <strong>Destino da peça trocada:</strong>
+                                        <label style="margin-left:8px;"><input type="radio" name="troca_destino" value="estoque" checked> 📦 Vai para o Estoque (notificar conferência)</label>
+                                        <label style="margin-left:10px;"><input type="radio" name="troca_destino" value="loja"> 🏪 Troca pela Loja (apenas ciência)</label>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
                         <tr>
                             <th scope="row"><label for="comprovantes_pagamento" style="color:#1d4ed8;">📎 Comprovante / Extrato</label></th>
                             <td>
@@ -3311,7 +3462,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
 
             const camposMoedaIds = [
                 'descontos_venda', 'add_frete', 'add_mercadoria_loja', 'devolucao_itens',
-                'pagto_dinheiro', 'pagto_deposito', 'pagto_pix', 'pagto_boleto', 'pagto_credito', 'pagto_debito', 'pagto_cheque'
+                'pagto_dinheiro', 'pagto_deposito', 'pagto_pix', 'pagto_boleto', 'pagto_credito', 'pagto_debito', 'pagto_cheque', 'pagto_troca'
             ];
 
             function calcularTudo() {
@@ -3336,9 +3487,11 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 const pagtoCredito  = limparValorMoeda(document.getElementById('pagto_credito').value);
                 const pagtoDebito   = limparValorMoeda(document.getElementById('pagto_debito').value);
                 const pagtoCheque   = limparValorMoeda(document.getElementById('pagto_cheque').value);
+                const elTrocaInput  = document.getElementById('pagto_troca');
+                const pagtoTroca    = elTrocaInput ? limparValorMoeda(elTrocaInput.value) : 0;
 
                 const totalAPagarFinal   = Math.max(0, saldoDevedorBase + totalAjustes);
-                const totalRecebidoAgora = pagtoDinheiro + pagtoDeposito + pagtoPix + pagtoBoleto + pagtoCredito + pagtoDebito + pagtoCheque;
+                const totalRecebidoAgora = pagtoDinheiro + pagtoDeposito + pagtoPix + pagtoBoleto + pagtoCredito + pagtoDebito + pagtoCheque + pagtoTroca;
                 const saldoFinal         = totalRecebidoAgora - totalAPagarFinal;
 
                 totalPagarDisplay.innerText    = formatarMoedaDisplay(totalAPagarFinal);
@@ -3433,6 +3586,48 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             }
 
             // Atalho rápido: Botão = Saldo para preencher o valor restante na modalidade escolhida (P3-1)
+            // Busca AJAX de produto por SKU ou nome (Troca de Mercadoria - Acerto)
+            const elBuscaTroca = document.getElementById('busca_produto_troca');
+            const elResTroca   = document.getElementById('resultados_produto_troca');
+            if (elBuscaTroca && elResTroca) {
+                let timerTroca = null;
+                const nonceTroca = <?php echo wp_json_encode( wp_create_nonce( 'sunday_buscar_produto_troca' ) ); ?>;
+                elBuscaTroca.addEventListener('input', function() {
+                    clearTimeout(timerTroca);
+                    const q = this.value.trim();
+                    if (q.length < 2) { elResTroca.style.display = 'none'; elResTroca.innerHTML = ''; return; }
+                    timerTroca = setTimeout(() => {
+                        fetch(ajaxurl + '?action=sunday_buscar_produto_troca&_ajax_nonce=' + encodeURIComponent(nonceTroca) + '&q=' + encodeURIComponent(q))
+                            .then(r => r.json())
+                            .then(resp => {
+                                elResTroca.innerHTML = '';
+                                if (!resp.success || !resp.data || !resp.data.length) {
+                                    elResTroca.innerHTML = '<div style="padding:6px 8px; color:#64748b; font-size:12px;">Nenhum produto encontrado.</div>';
+                                    elResTroca.style.display = 'block';
+                                    return;
+                                }
+                                resp.data.forEach(item => {
+                                    const row = document.createElement('div');
+                                    row.style.cssText = 'padding:6px 8px; cursor:pointer; border-bottom:1px solid #f1f5f9; font-size:12px;';
+                                    row.textContent = (item.sku ? '[' + item.sku + '] ' : '') + item.nome + ' — ' + formatarMoedaDisplay(item.preco);
+                                    row.onmouseenter = () => { row.style.background = '#f0f9ff'; };
+                                    row.onmouseleave = () => { row.style.background = '#fff'; };
+                                    row.onclick = () => {
+                                        const elT = document.getElementById('pagto_troca');
+                                        const elM = document.getElementById('motivo_troca');
+                                        if (elT) elT.value = formatarMoedaDisplay(item.preco);
+                                        if (elM) elM.value = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                        elResTroca.style.display = 'none';
+                                        atualizarCalculos();
+                                    };
+                                    elResTroca.appendChild(row);
+                                });
+                                elResTroca.style.display = 'block';
+                            });
+                    }, 280);
+                });
+            }
+
             document.querySelectorAll('.btn-preencher-saldo').forEach(btn => {
                 btn.addEventListener('click', function() {
                     const targetId = this.getAttribute('data-target');
@@ -3451,7 +3646,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
 
                     const totalPagar = Math.max(0, Math.round((saldoDevedorBase + vFrete + vMLoja - vDesc - vDev) * 100) / 100);
 
-                    const todosInputs = ['pagto_dinheiro', 'pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'];
+                    const todosInputs = ['pagto_dinheiro', 'pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque', 'pagto_troca'];
                     let somaOutros = 0;
                     todosInputs.forEach(id => {
                         if (id !== targetId) {
@@ -3530,6 +3725,13 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         abrirAviso('↩️ Motivo da Devolução Obrigatório', 'Informe qual <strong>peça foi devolvida</strong> ou o motivo do cancelamento para alertar a equipe do Estoque.', devMotivo);
                         return;
                     }
+                    const elTrocaVal = document.getElementById('pagto_troca');
+                    const elMotTroca = document.getElementById('motivo_troca');
+                    if (elTrocaVal && limparValorMoeda(elTrocaVal.value) > 0 && elMotTroca && !elMotTroca.value.trim()) {
+                        abrirAviso('🔄 Descrição da Troca Obrigatória', 'Para manter a auditoria e o controle do estoque, preencha a <strong>Descrição da Troca / Pedido de Origem</strong> antes de continuar.', elMotTroca);
+                        return;
+                    }
+
                     const depVal  = limparValorMoeda(document.getElementById('pagto_deposito').value);
                     const depInst = document.querySelector('input[name="pagto_deposito_inst"]:checked');
                     if (depVal > 0 && !depInst) {
@@ -3539,7 +3741,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
 
                     // Se for Acerto em Lote (múltiplos pedidos), é obrigatório informar pagamento > 0
                     const isLote = <?php echo json_encode( count( $pedido_ids ) > 1 ); ?>;
-                    const totalRecebidoNum = ['pagto_dinheiro','pagto_credito','pagto_debito','pagto_pix','pagto_boleto','pagto_deposito','pagto_cheque']
+                    const totalRecebidoNum = ['pagto_dinheiro','pagto_credito','pagto_debito','pagto_pix','pagto_boleto','pagto_deposito','pagto_cheque','pagto_troca']
                         .reduce((acc, id) => {
                             const el = document.getElementById(id);
                             return acc + (el ? limparValorMoeda(el.value) : 0);
@@ -3559,7 +3761,8 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         ['pagto_pix',      '💠 Pix'],
                         ['pagto_boleto',   '🧾 Boleto Bancário'],
                         ['pagto_deposito', '🏦 Depósito (' + (depInst ? depInst.value : '') + ')'],
-                        ['pagto_cheque',   '📄 Cheque']
+                        ['pagto_cheque',   '📄 Cheque'],
+                        ['pagto_troca',    '🔄 Troca de Mercadoria']
                     ];
                     formasMap.forEach(([id, lbl]) => {
                         const el = document.getElementById(id);
@@ -3708,18 +3911,25 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
         } elseif ( $desconto_val > $valor_mercadoria + $frete_val + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> O Desconto não pode ser maior que o valor da mercadoria.</p></div></div>';
         } else {
+            $valor_troca_vd   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
+            $motivo_troca_vd  = sanitize_text_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+            $troca_destino_vd = ( ( $_POST['troca_destino'] ?? 'loja' ) === 'estoque' ) ? 'estoque' : 'loja';
+
             $pagamentos = array(
-                'Dinheiro' => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
-                'Crédito'  => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
-                'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
-                'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
-                'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-                'Depósito' => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
-                'Cheque'   => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
+                'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
+                'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
+                'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
+                'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
+                'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
+                'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+                'Troca de Mercadoria' => $valor_troca_vd,
             );
             $inst_deposito = sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) );
 
-            if ( $pagamentos['Depósito'] > 0 && empty( $inst_deposito ) ) {
+            if ( $valor_troca_vd > 0 && empty( $motivo_troca_vd ) ) {
+                echo '<div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong>, é obrigatório descrever a peça ou pedido de origem.</p></div>';
+            } elseif ( $pagamentos['Depósito'] > 0 && empty( $inst_deposito ) ) {
                 echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Se houver Depósito, selecione Bradesco ou Itaú.</p></div></div>';
             } else {
                 // Cria pedido oficial no WooCommerce (HPOS) SEM descontar do Estoque Central
@@ -3771,6 +3981,19 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
 
                 $operador_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
                 $order->add_order_note( sprintf( '🏪 VENDA DIRETA DA LOJA (%s): Mercadoria retirada da prateleira física da loja no valor de %s por %s. (Não desconta Estoque Central)', $area_escolhida, wc_price( $valor_mercadoria ), $operador_nome ) );
+                if ( $valor_troca_vd > 0 ) {
+                    update_post_meta( $oid, '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    update_post_meta( $oid, '_troca_destino', $troca_destino_vd );
+                    $order->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    $order->update_meta_data( '_troca_destino', $troca_destino_vd );
+                    if ( $troca_destino_vd === 'estoque' ) {
+                        update_post_meta( $oid, '_troca_pendente_estoque', '1' );
+                        $order->update_meta_data( '_troca_pendente_estoque', '1' );
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
+                    } else {
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
+                    }
+                }
                 if ( $desconto_val > 0 ) {
                     update_post_meta( $oid, '_motivo_desconto_venda', $motivo_desc_vd );
                     $order->update_meta_data( '_motivo_desconto_venda', $motivo_desc_vd );
@@ -3910,6 +4133,24 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                             </td>
                         </tr>
                         <tr><th><label for="vd_cheque">📄 Cheque</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_cheque" id="vd_cheque" value="0" class="vd-calc"><button type="button" class="button btn-vd-preencher-saldo" data-target="vd_cheque" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante a pagar">= Saldo</button></div></td></tr>
+                            <tr style="background:#f0f9ff;">
+                                <th><label for="vd_troca" style="color:#0369a1;">🔄 Troca de Mercadoria</label></th>
+                                <td>
+                                    <div style="display:flex; gap:6px; align-items:center;">
+                                        <input type="text" name="pagto_troca" id="vd_troca" value="0" class="vd-calc" style="border-color:#38bdf8; font-weight:700; color:#0369a1;">
+                                        <button type="button" class="button btn-vd-preencher-saldo" data-target="vd_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button>
+                                    </div>
+                                    <div style="margin-top:8px; background:#fff; border:1px solid #bae6fd; border-radius:6px; padding:8px;">
+                                        <input type="text" id="vd_busca_produto_troca" placeholder="🔎 Buscar produto por SKU ou nome..." style="width:100%;" autocomplete="off">
+                                        <div id="vd_resultados_produto_troca" style="display:none; margin-top:4px; border:1px solid #cbd5e1; border-radius:4px; max-height:140px; overflow-y:auto; background:#fff;"></div>
+                                        <input type="text" name="motivo_troca" id="vd_motivo_troca" placeholder="Descrição da troca / pedido origem (obrigatório se > 0)" style="width:100%; margin-top:6px;">
+                                        <div style="margin-top:6px; font-size:11.5px;">
+                                            <label><input type="radio" name="troca_destino" value="loja" checked> 🏪 Troca pela Loja (Estoque ciente)</label>
+                                            <label style="margin-left:8px;"><input type="radio" name="troca_destino" value="estoque"> 📦 Vai p/ Estoque (alertar conferência)</label>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
                         <tr>
                             <th><label for="vd_comprovantes" style="color:#1d4ed8;">📎 Comprovante / Extrato</label></th>
                             <td>
@@ -4002,7 +4243,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             const desc = limpar(document.getElementById('desconto_direta').value);
             const fret = limpar(document.getElementById('frete_direta').value);
             const total = Math.max(0, merc - desc + fret);
-            const pago = ['vd_dinheiro','vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque']
+            const pago = ['vd_dinheiro','vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque','vd_troca']
                 .reduce((acc, id) => acc + limpar(document.getElementById(id).value), 0);
             const saldo = pago - total;
             document.getElementById('vd-total-pagar').innerText = fmt(total);
@@ -4079,7 +4320,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 const vFrete = limpar(document.getElementById('frete_direta').value);
                 const totalPagar = Math.max(0, Math.round((vMerc - vDesc + vFrete) * 100) / 100);
 
-                const todosInputs = ['vd_dinheiro', 'vd_credito', 'vd_debito', 'vd_pix', 'vd_boleto', 'vd_deposito', 'vd_cheque'];
+                const todosInputs = ['vd_dinheiro', 'vd_credito', 'vd_debito', 'vd_pix', 'vd_boleto', 'vd_deposito', 'vd_cheque', 'vd_troca'];
                 let somaOutros = 0;
                 todosInputs.forEach(id => {
                     if (id !== targetId) {
@@ -4121,6 +4362,46 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
         document.getElementById('vd-modal-close').onclick  = () => { vdModal.style.display = 'none'; };
         document.getElementById('vd-modal-voltar').onclick = () => { vdModal.style.display = 'none'; };
 
+        const elVdBuscaTr = document.getElementById('vd_busca_produto_troca');
+        const elVdResTr   = document.getElementById('vd_resultados_produto_troca');
+        if (elVdBuscaTr && elVdResTr) {
+            let tVdTr = null;
+            const nVdTr = <?php echo wp_json_encode( wp_create_nonce( 'sunday_buscar_produto_troca' ) ); ?>;
+            elVdBuscaTr.addEventListener('input', function() {
+                clearTimeout(tVdTr);
+                const q = this.value.trim();
+                if (q.length < 2) { elVdResTr.style.display = 'none'; elVdResTr.innerHTML = ''; return; }
+                tVdTr = setTimeout(() => {
+                    fetch(ajaxurl + '?action=sunday_buscar_produto_troca&_ajax_nonce=' + encodeURIComponent(nVdTr) + '&q=' + encodeURIComponent(q))
+                        .then(r => r.json())
+                        .then(resp => {
+                            elVdResTr.innerHTML = '';
+                            if (!resp.success || !resp.data || !resp.data.length) {
+                                elVdResTr.innerHTML = '<div style="padding:6px 8px; color:#64748b; font-size:12px;">Nenhum produto encontrado.</div>';
+                                elVdResTr.style.display = 'block';
+                                return;
+                            }
+                            resp.data.forEach(item => {
+                                const row = document.createElement('div');
+                                row.style.cssText = 'padding:6px 8px; cursor:pointer; border-bottom:1px solid #f1f5f9; font-size:12px;';
+                                row.textContent = (item.sku ? '[' + item.sku + '] ' : '') + item.nome + ' — ' + fmt(item.preco);
+                                row.onmouseenter = () => { row.style.background = '#f0f9ff'; };
+                                row.onmouseleave = () => { row.style.background = '#fff'; };
+                                row.onclick = () => {
+                                    const elT = document.getElementById('vd_troca');
+                                    const elM = document.getElementById('vd_motivo_troca');
+                                    if (elT) elT.value = fmt(item.preco);
+                                    if (elM) elM.value = (item.sku ? 'SKU ' + item.sku + ' — ' : '') + item.nome;
+                                    elVdResTr.style.display = 'none';
+                                    recalc();
+                                };
+                                elVdResTr.appendChild(row);
+                            });
+                            elVdResTr.style.display = 'block';
+                        });
+                }, 280);
+            });
+        }
         document.getElementById('btn-abrir-modal-vd').addEventListener('click', function() {
             const elCli  = document.getElementById('cliente_nome');
             const elMerc = document.getElementById('valor_mercadoria_direta');
@@ -4146,6 +4427,12 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 abrirAviso('🏷️ Desconto Acima do Limite', 'O <strong>Desconto</strong> (' + fmt(vDesc) + ') não pode ultrapassar o valor total da venda (' + fmt(maxDescVd) + ').', elDesc);
                 return;
             }
+            const elVdTroca = document.getElementById('vd_troca');
+            const elVdMotTr = document.getElementById('vd_motivo_troca');
+            if (elVdTroca && limpar(elVdTroca.value) > 0 && elVdMotTr && !elVdMotTr.value.trim()) {
+                abrirAviso('🔄 Descrição da Troca Obrigatória', 'Informe a <strong>Descrição da Troca / Pedido de Origem</strong> antes de finalizar.', elVdMotTr);
+                return;
+            }
             const vDep  = limpar(document.getElementById('vd_deposito').value);
             const iDep  = document.querySelector('#form-venda-direta input[name="pagto_deposito_inst"]:checked');
             if (vDep > 0 && !iDep) {
@@ -4160,7 +4447,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             const vFret = limpar(document.getElementById('frete_direta').value);
             if (vFret > 0) linhas.push('<div><strong>🚚 Frete:</strong> +' + fmt(vFret) + '</div>');
 
-            [['vd_dinheiro','💵 Dinheiro'],['vd_credito','💳 Crédito'],['vd_debito','💳 Débito'],['vd_pix','💠 Pix'],['vd_boleto','🧾 Boleto'],['vd_deposito','🏦 Depósito ('+(iDep?iDep.value:'')+')'],['vd_cheque','📄 Cheque']].forEach(([id, lbl]) => {
+            [['vd_dinheiro','💵 Dinheiro'],['vd_credito','💳 Crédito'],['vd_debito','💳 Débito'],['vd_pix','💠 Pix'],['vd_boleto','🧾 Boleto'],['vd_deposito','🏦 Depósito ('+(iDep?iDep.value:'')+')'],['vd_cheque','📄 Cheque'],['vd_troca','🔄 Troca de Mercadoria']].forEach(([id, lbl]) => {
                 const v = limpar(document.getElementById(id).value);
                 if (v > 0) linhas.push('<div><strong>' + lbl + ':</strong> ' + fmt(v) + '</div>');
             });
@@ -4247,7 +4534,8 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
             'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
             'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-            'Cheque'   => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+            'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+            'Troca de Mercadoria' => limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' ),
         );
         $total_novo = array_sum( array_values( $novos_pagamentos ) ) + $dep_bradesco + $dep_itau;
         $desconto_antes_val = sunday_obter_total_desconto_acerto( $pedido );
@@ -4377,7 +4665,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
 
     // Pré-carrega os valores atuais para facilitar a correção
     $pagamentos_atuais = listar_pagamentos_de_pedido_diaadia( $pedido_id );
-    $vals = array( 'Dinheiro' => 0, 'Crédito' => 0, 'Débito' => 0, 'Pix' => 0, 'Boleto' => 0, 'Depósito_Bradesco' => 0, 'Depósito_Itau' => 0, 'Cheque' => 0 );
+    $vals = array( 'Dinheiro' => 0, 'Crédito' => 0, 'Débito' => 0, 'Pix' => 0, 'Boleto' => 0, 'Depósito_Bradesco' => 0, 'Depósito_Itau' => 0, 'Cheque' => 0, 'Troca de Mercadoria' => 0 );
     foreach ( $pagamentos_atuais as $pg ) {
         $f = $pg['forma_pagamento'] ?? '';
         if ( $f === 'Depósito' ) {
@@ -4432,6 +4720,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                         <tr><th><label for="ret_deposito_bradesco">🏦 Depósito (Bradesco)</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_deposito_bradesco" id="ret_deposito_bradesco" value="<?php echo esc_attr( number_format( $vals['Depósito_Bradesco'], 2, ',', '.' ) ); ?>" class="ret-calc"><button type="button" class="button btn-ret-saldo" data-target="ret_deposito_bradesco" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
                         <tr><th><label for="ret_deposito_itau">🏦 Depósito (Itaú)</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_deposito_itau" id="ret_deposito_itau" value="<?php echo esc_attr( number_format( $vals['Depósito_Itau'], 2, ',', '.' ) ); ?>" class="ret-calc"><button type="button" class="button btn-ret-saldo" data-target="ret_deposito_itau" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
                         <tr><th><label for="ret_cheque">📄 Cheque</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_cheque" id="ret_cheque" value="<?php echo esc_attr( number_format( $vals['Cheque'], 2, ',', '.' ) ); ?>" class="ret-calc"><button type="button" class="button btn-ret-saldo" data-target="ret_cheque" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
+                        <tr><th><label for="ret_troca" style="color:#0369a1;">🔄 Troca de Mercadoria</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_troca" id="ret_troca" value="<?php echo esc_attr( number_format( $vals['Troca de Mercadoria'], 2, ',', '.' ) ); ?>" class="ret-calc" style="border-color:#38bdf8;"><button type="button" class="button btn-ret-saldo" data-target="ret_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
                         <tr>
                             <th><label for="ret_comprovantes" style="color:#1d4ed8;">📎 Anexar Comprovante</label></th>
                             <td>
@@ -4531,7 +4820,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
         function calc() {
             const descNovo = limpar(document.getElementById('ret_desconto').value);
             const liquido  = Math.max(0, valorSemDesconto - descNovo);
-            const pago = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque']
+            const pago = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque','ret_troca']
                 .reduce((a, id) => a + limpar(document.getElementById(id).value), 0);
             const saldo = pago - liquido;
             document.getElementById('ret-liquido').innerText = fmt(liquido);
@@ -4556,7 +4845,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
         const btnZerarRet = document.getElementById('btn-zerar-ret-pagtos');
         if (btnZerarRet) {
             btnZerarRet.addEventListener('click', () => {
-                ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque'].forEach(id => {
+                ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque','ret_troca'].forEach(id => {
                     const el = document.getElementById(id);
                     if (el) el.value = fmt(0);
                 });
@@ -4575,7 +4864,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 if (!targetEl) return;
                 const descNovo = limpar(document.getElementById('ret_desconto').value);
                 const liquido  = Math.max(0, valorSemDesconto - descNovo);
-                const todos = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque'];
+                const todos = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque','ret_troca'];
                 let somaOutros = 0;
                 todos.forEach(id => {
                     if (id !== targetId) {
@@ -4621,7 +4910,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 return;
             }
             let partes = [];
-            [['ret_dinheiro','Dinheiro'],['ret_credito','Crédito'],['ret_debito','Débito'],['ret_pix','Pix'],['ret_boleto','Boleto'],['ret_deposito_bradesco','Depósito (Bradesco)'],['ret_deposito_itau','Depósito (Itaú)'],['ret_cheque','Cheque']].forEach(([id, lbl]) => {
+            [['ret_dinheiro','Dinheiro'],['ret_credito','Crédito'],['ret_debito','Débito'],['ret_pix','Pix'],['ret_boleto','Boleto'],['ret_deposito_bradesco','Depósito (Bradesco)'],['ret_deposito_itau','Depósito (Itaú)'],['ret_cheque','Cheque'],['ret_troca','🔄 Troca de Mercadoria']].forEach(([id, lbl]) => {
                 const v = limpar(document.getElementById(id).value);
                 if (v > 0) partes.push(lbl + ': ' + fmt(v));
             });
@@ -4636,7 +4925,7 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 return;
             }
             const liquidoNovo = Math.max(0, valorSemDesconto - descN);
-            const somaPaga    = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque']
+            const somaPaga    = ['ret_dinheiro','ret_credito','ret_debito','ret_pix','ret_boleto','ret_deposito_bradesco','ret_deposito_itau','ret_cheque','ret_troca']
                 .reduce((a, id) => a + limpar(document.getElementById(id).value), 0);
             if (somaPaga > liquidoNovo + 0.01) {
                 abrirRetAviso(
