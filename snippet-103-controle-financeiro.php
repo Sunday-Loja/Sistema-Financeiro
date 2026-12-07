@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 11:25:40
+ * Modificado em: 2026-12-07 11:59:18
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1772,6 +1772,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                                 <option value="Depósito (Bradesco)" <?php selected( $filtro_fp, 'Depósito (Bradesco)' ); ?>>🏦 Depósito (Bradesco)</option>
                                 <option value="Depósito (Itaú)" <?php selected( $filtro_fp, 'Depósito (Itaú)' ); ?>>🏦 Depósito (Itaú)</option>
                                 <option value="Cheque" <?php selected( $filtro_fp, 'Cheque' ); ?>>📄 Cheque</option>
+                                <option value="Troca de Mercadoria" <?php selected( $filtro_fp, 'Troca de Mercadoria' ); ?>>🔄 Troca de Mercadoria</option>
                             </select>
                         </div>
 
