@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 15:23:38
+ * Modificado em: 2026-12-07 15:35:32
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -856,13 +856,14 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                 $analytics['por_area'][ $ra->area_lbl ] = array( 'total' => (float) $ra->soma, 'qtd' => (int) $ra->qtd );
             }
 
-            // 3. Pagamentos registrados (_transacao_pagamento) no período + pagamentos em abertos em 1 única query
-            $sql_pg  = "SELECT o_flt.status, pm_pg.meta_value
+            // 3. Pagamentos registrados (_transacao_pagamento) no período + abatimento limitado por pedido em aberto (P2-4)
+            $sql_pg  = "SELECT o_flt.id, o_flt.status, o_flt.total_amount, pm_pg.meta_value
                         FROM {$fonte_orders} o_flt
                         INNER JOIN {$tabela_meta} pm_pg ON (o_flt.id = pm_pg.post_id AND pm_pg.meta_key = '_transacao_pagamento')
                         WHERE o_flt.status != 'wc-cancelado-loja'";
             $rows_pg = ! empty( $params_analytics ) ? $wpdb->get_results( $wpdb->prepare( $sql_pg, $params_analytics ) ) : $wpdb->get_results( $sql_pg );
-            $pago_em_abertos = 0.0;
+            $abertos_totais = array();
+            $abertos_pagos  = array();
             foreach ( (array) $rows_pg as $row_pg ) {
                 $pg = maybe_unserialize( $row_pg->meta_value );
                 if ( is_array( $pg ) && ! empty( $pg['valor'] ) ) {
@@ -883,9 +884,15 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                         }
                     }
                     if ( $row_pg->status === 'wc-liberado' || $row_pg->status === 'wc-pago-aguardando-r' ) {
-                        $pago_em_abertos += $val_pg;
+                        $pid_pg = (int) $row_pg->id;
+                        $abertos_totais[ $pid_pg ] = round( (float) $row_pg->total_amount, 2 );
+                        $abertos_pagos[ $pid_pg ]  = ( $abertos_pagos[ $pid_pg ] ?? 0.0 ) + $val_pg;
                     }
                 }
+            }
+            $pago_em_abertos = 0.0;
+            foreach ( $abertos_pagos as $pid_pg => $pg_ped ) {
+                $pago_em_abertos += min( $pg_ped, $abertos_totais[ $pid_pg ] );
             }
 
             // 4. Descontos aplicados (fees negativas) no período — exclui cancelados pela loja
@@ -1500,31 +1507,40 @@ add_action( 'admin_init', function() {
             </div>
             <?php endif; ?>
 
+            <?php
+            $pdf_truncado = ( $total_encontrados > $limite_pdf );
+            $tag_amostra  = $pdf_truncado ? ' <span style="color:#b45309; font-weight:700;">(Amostra: ' . number_format_i18n( count( $linhas_dados ) ) . ' recentes)</span>' : '';
+            ?>
+            <?php if ( $pdf_truncado ) : ?>
+            <div style="font-size:11px; color:#b45309; font-weight:700; margin-bottom:6px;">
+                📌 Os totais dos cards e do resumo abaixo referem-se exclusivamente à amostra de <?php echo number_format_i18n( count( $linhas_dados ) ); ?> pedidos exibidos neste PDF (de <?php echo number_format_i18n( $total_encontrados ); ?> no filtro).
+            </div>
+            <?php endif; ?>
             <div class="cards">
                 <div class="card">
-                    <strong>Valor Total dos Pedidos</strong>
+                    <strong>Valor Total<?php echo $tag_amostra; ?></strong>
                     <span>R$ <?php echo number_format( $soma_valor_pedidos, 2, ',', '.' ); ?></span>
                 </div>
                 <div class="card">
-                    <strong>Descontos Concedidos</strong>
+                    <strong>Descontos<?php echo $tag_amostra; ?></strong>
                     <span style="color:#b45309;">R$ <?php echo number_format( $soma_descontos, 2, ',', '.' ); ?></span>
                 </div>
                 <div class="card">
-                    <strong>Trocas de Mercadoria</strong>
+                    <strong>Trocas<?php echo $tag_amostra; ?></strong>
                     <span style="color:#0369a1;">R$ <?php echo number_format( $soma_trocas, 2, ',', '.' ); ?></span>
                 </div>
                 <div class="card">
-                    <strong>Total Já Recebido (Caixa)</strong>
+                    <strong>Recebido (Caixa)<?php echo $tag_amostra; ?></strong>
                     <span style="color:#15803d;">R$ <?php echo number_format( $soma_ja_pago, 2, ',', '.' ); ?></span>
                 </div>
                 <div class="card">
-                    <strong>Saldo Pendente a Receber</strong>
+                    <strong>Saldo Pendente<?php echo $tag_amostra; ?></strong>
                     <span style="color:#b91c1c;">R$ <?php echo number_format( $soma_saldo_receber, 2, ',', '.' ); ?></span>
                 </div>
             </div>
 
             <div class="modalidades-bar">
-                <strong>💠 Entradas por Forma de Pagamento no Período:</strong>
+                <strong>💠 Entradas por Forma de Pagamento<?php echo $pdf_truncado ? ' (Amostra PDF)' : ' no Período'; ?>:</strong>
                 <?php foreach ( $totais_por_modalidade as $mod => $val_mod ) : ?>
                     <span><strong><?php echo esc_html( $mod ); ?>:</strong> R$ <?php echo number_format( $val_mod, 2, ',', '.' ); ?></span>
                 <?php endforeach; ?>
