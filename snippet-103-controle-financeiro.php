@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 11:59:18
+ * Modificado em: 2026-12-07 12:02:54
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1148,7 +1148,9 @@ add_action( 'admin_init', function() {
             'Mercadoria da Loja (R$)',
             'Valor Total Pedido (R$)',
             'Desconto Aplicado (R$)',
-            'Valor Já Pago (R$)',
+            'Troca de Mercadoria (R$)',
+            'Descrição da Troca',
+            'Valor Já Pago Caixa (R$)',
             'Saldo a Receber (R$)',
             'Formas de Pagamento Registradas'
         ), ';' );
@@ -1159,6 +1161,7 @@ add_action( 'admin_init', function() {
         $soma_valor_pedidos  = 0.0;
         $soma_descontos      = 0.0;
         $soma_merc_loja      = 0.0;
+        $soma_trocas         = 0.0;
         $soma_ja_pago        = 0.0;
         $soma_saldo_receber  = 0.0;
         $totais_modalidades  = array(
@@ -1170,6 +1173,7 @@ add_action( 'admin_init', function() {
             'Depósito (Bradesco)' => 0.0,
             'Depósito (Itaú)'     => 0.0,
             'Cheque'              => 0.0,
+            'Troca de Mercadoria' => 0.0,
         );
 
         while ( true ) {
@@ -1218,12 +1222,21 @@ add_action( 'admin_init', function() {
                 $area_nome      = get_post_meta( $p_id, '_area_pedido', true ) ?: '—';
                 $data_criacao   = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
                 $resumo_pg      = sunday_obter_texto_resumo_pagamentos( $p_id );
+                $p_troca        = 0.0;
+                foreach ( $p_pagos as $pg_tr ) {
+                    if ( ( $pg_tr['forma_pagamento'] ?? '' ) === 'Troca de Mercadoria' ) {
+                        $p_troca += (float) ( $pg_tr['valor'] ?? 0 );
+                    }
+                }
+                $p_ja_pago_caixa = max( 0.0, $p_ja_pago - $p_troca );
+                $p_motivo_troca  = (string) get_post_meta( $p_id, '_motivo_troca_mercadoria', true );
 
                 if ( $status_slug !== 'cancelado-loja' ) {
                     $soma_valor_pedidos += $p_total;
                     $soma_descontos     += $p_desconto;
                     $soma_merc_loja     += $p_merc_loja;
-                    $soma_ja_pago       += $p_ja_pago;
+                    $soma_trocas        += $p_troca;
+                    $soma_ja_pago       += $p_ja_pago_caixa;
                     $soma_saldo_receber += $p_saldo;
 
                     foreach ( $p_pagos as $pg_item ) {
@@ -1250,7 +1263,9 @@ add_action( 'admin_init', function() {
                     number_format( $p_merc_loja, 2, ',', '.' ),
                     number_format( $p_total, 2, ',', '.' ),
                     number_format( $p_desconto, 2, ',', '.' ),
-                    number_format( $p_ja_pago, 2, ',', '.' ),
+                    number_format( $p_troca, 2, ',', '.' ),
+                    $sanitizar_csv( $p_motivo_troca ),
+                    number_format( $p_ja_pago_caixa, 2, ',', '.' ),
                     number_format( $p_saldo, 2, ',', '.' ),
                     $sanitizar_csv( $resumo_pg ),
                 ), ';' );
@@ -1278,6 +1293,8 @@ add_action( 'admin_init', function() {
             number_format( $soma_merc_loja, 2, ',', '.' ),
             number_format( $soma_valor_pedidos, 2, ',', '.' ),
             number_format( $soma_descontos, 2, ',', '.' ),
+            number_format( $soma_trocas, 2, ',', '.' ),
+            '',
             number_format( $soma_ja_pago, 2, ',', '.' ),
             number_format( $soma_saldo_receber, 2, ',', '.' ),
             ''
@@ -1303,6 +1320,7 @@ add_action( 'admin_init', function() {
     $soma_valor_pedidos   = 0.0;
     $soma_descontos       = 0.0;
     $soma_merc_loja       = 0.0;
+    $soma_trocas          = 0.0;
     $soma_ja_pago         = 0.0;
     $soma_saldo_receber   = 0.0;
     $totais_por_modalidade = array(
@@ -1370,28 +1388,40 @@ add_action( 'admin_init', function() {
         $data_criacao   = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
         $resumo_pg      = sunday_obter_texto_resumo_pagamentos( $p_id );
 
+        $p_troca = 0.0;
+        foreach ( $p_pagos as $pg_tr ) {
+            if ( ( $pg_tr['forma_pagamento'] ?? '' ) === 'Troca de Mercadoria' ) {
+                $p_troca += (float) ( $pg_tr['valor'] ?? 0 );
+            }
+        }
+        $p_ja_pago_caixa = max( 0.0, $p_ja_pago - $p_troca );
+        $p_motivo_troca  = (string) get_post_meta( $p_id, '_motivo_troca_mercadoria', true );
+
         // Pedidos Cancelados pela Loja aparecem na lista para auditoria, mas não entram nas somas financeiras
         if ( $status_slug !== 'cancelado-loja' ) {
             $soma_valor_pedidos += $p_total;
             $soma_descontos     += $p_desconto;
             $soma_merc_loja     += $p_merc_loja;
-            $soma_ja_pago       += $p_ja_pago;
+            $soma_trocas        += $p_troca;
+            $soma_ja_pago       += $p_ja_pago_caixa;
             $soma_saldo_receber += $p_saldo;
         }
 
         $linhas_dados[] = array(
-            'numero'     => $pedido->get_order_number(),
-            'data'       => $data_criacao,
-            'cliente'    => $cliente_nome,
-            'area'       => $area_nome,
-            'status'     => $status_nome,
-            'total'      => $p_total,
-            'desconto'   => $p_desconto,
-            'merc_loja'  => $p_merc_loja,
-            'origem'     => $p_origem,
-            'ja_pago'    => $p_ja_pago,
-            'saldo'      => $p_saldo,
-            'pagamentos' => $resumo_pg,
+            'numero'       => $pedido->get_order_number(),
+            'data'         => $data_criacao,
+            'cliente'      => $cliente_nome,
+            'area'         => $area_nome,
+            'status'       => $status_nome,
+            'total'        => $p_total,
+            'desconto'     => $p_desconto,
+            'troca'        => $p_troca,
+            'motivo_troca' => $p_motivo_troca,
+            'merc_loja'    => $p_merc_loja,
+            'origem'       => $p_origem,
+            'ja_pago'      => $p_ja_pago_caixa,
+            'saldo'        => $p_saldo,
+            'pagamentos'   => $resumo_pg,
         );
     }
 
@@ -1416,7 +1446,7 @@ add_action( 'admin_init', function() {
                 .btn-back { background: #334155; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 12.5px; text-decoration: none; margin-right: 8px; }
                 .header { border-bottom: 2px solid #0284c7; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; }
                 .header h1 { margin: 0; font-size: 20px; color: #0f172a; }
-                .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+                .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 14px; }
                 .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
                 .card strong { display: block; font-size: 10.5px; color: #475569; text-transform: uppercase; }
                 .card span { font-size: 16px; font-weight: 700; color: #0f172a; }
@@ -1477,6 +1507,10 @@ add_action( 'admin_init', function() {
                     <span style="color:#b45309;">R$ <?php echo number_format( $soma_descontos, 2, ',', '.' ); ?></span>
                 </div>
                 <div class="card">
+                    <strong>Trocas de Mercadoria</strong>
+                    <span style="color:#0369a1;">R$ <?php echo number_format( $soma_trocas, 2, ',', '.' ); ?></span>
+                </div>
+                <div class="card">
                     <strong>Total Já Recebido (Caixa)</strong>
                     <span style="color:#15803d;">R$ <?php echo number_format( $soma_ja_pago, 2, ',', '.' ); ?></span>
                 </div>
@@ -1505,7 +1539,8 @@ add_action( 'admin_init', function() {
                         <th>Merc. Loja</th>
                         <th>Valor Pedido</th>
                         <th>Desconto</th>
-                        <th>Já Pago</th>
+                        <th>Troca</th>
+                        <th>Já Pago (Caixa)</th>
                         <th>Saldo a Receber</th>
                         <th>Detalhamento das Formas de Pagamento</th>
                     </tr>
@@ -1523,9 +1558,10 @@ add_action( 'admin_init', function() {
                                 <td style="color:#6d28d9; font-weight:600;">R$ <?php echo number_format( $l['merc_loja'], 2, ',', '.' ); ?></td>
                                 <td>R$ <?php echo number_format( $l['total'], 2, ',', '.' ); ?></td>
                                 <td>R$ <?php echo number_format( $l['desconto'], 2, ',', '.' ); ?></td>
+                                <td style="color:#0369a1; font-weight:600;">R$ <?php echo number_format( $l['troca'], 2, ',', '.' ); ?></td>
                                 <td style="color:#15803d; font-weight:600;">R$ <?php echo number_format( $l['ja_pago'], 2, ',', '.' ); ?></td>
                                 <td style="color:#b91c1c; font-weight:600;">R$ <?php echo number_format( $l['saldo'], 2, ',', '.' ); ?></td>
-                                <td><?php echo esc_html( $l['pagamentos'] ); ?></td>
+                                <td><?php echo esc_html( $l['pagamentos'] ); ?><?php if ( ! empty( $l['motivo_troca'] ) ) : ?><div style="font-size:10px; color:#0369a1; margin-top:2px;">🔄 <?php echo esc_html( $l['motivo_troca'] ); ?></div><?php endif; ?></td>
                             </tr>
                         <?php endforeach; ?>
                         <tr class="tfoot-row">
@@ -1533,12 +1569,13 @@ add_action( 'admin_init', function() {
                             <td style="color:#6d28d9;">R$ <?php echo number_format( $soma_merc_loja, 2, ',', '.' ); ?></td>
                             <td>R$ <?php echo number_format( $soma_valor_pedidos, 2, ',', '.' ); ?></td>
                             <td>R$ <?php echo number_format( $soma_descontos, 2, ',', '.' ); ?></td>
+                            <td style="color:#0369a1;">R$ <?php echo number_format( $soma_trocas, 2, ',', '.' ); ?></td>
                             <td style="color:#15803d;">R$ <?php echo number_format( $soma_ja_pago, 2, ',', '.' ); ?></td>
                             <td style="color:#b91c1c;">R$ <?php echo number_format( $soma_saldo_receber, 2, ',', '.' ); ?></td>
                             <td></td>
                         </tr>
                     <?php else : ?>
-                        <tr><td colspan="12" style="text-align:center; padding:16px;">Nenhum pedido encontrado para os filtros selecionados.</td></tr>
+                        <tr><td colspan="13" style="text-align:center; padding:16px;">Nenhum pedido encontrado para os filtros selecionados.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>
