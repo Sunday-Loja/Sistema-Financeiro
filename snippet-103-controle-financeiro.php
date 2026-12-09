@@ -739,12 +739,21 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         $total_registros = (int) $wpdb->get_var( $sql_count );
     }
 
-    $total_paginas = max( 1, (int) ceil( $total_registros / $per_page ) );
-    $offset        = ( $paged - 1 ) * $per_page;
-
-    $sql_ids    = "SELECT DISTINCT o.id FROM {$tabela_orders} o {$join_sql} {$where_sql} ORDER BY o.id DESC LIMIT %d OFFSET %d";
-    $params_ids = array_merge( $params, array( $per_page, $offset ) );
-    $order_ids  = $wpdb->get_col( $wpdb->prepare( $sql_ids, $params_ids ) );
+    if ( $per_page > 0 ) {
+        $total_paginas = max( 1, (int) ceil( $total_registros / $per_page ) );
+        $offset        = ( $paged - 1 ) * $per_page;
+        $sql_ids       = "SELECT DISTINCT o.id FROM {$tabela_orders} o {$join_sql} {$where_sql} ORDER BY o.id DESC LIMIT %d OFFSET %d";
+        $params_ids    = array_merge( $params, array( $per_page, $offset ) );
+        $order_ids     = $wpdb->get_col( $wpdb->prepare( $sql_ids, $params_ids ) );
+    } else {
+        $total_paginas = 1;
+        $sql_ids       = "SELECT DISTINCT o.id FROM {$tabela_orders} o {$join_sql} {$where_sql} ORDER BY o.id DESC";
+        if ( ! empty( $params ) ) {
+            $order_ids = $wpdb->get_col( $wpdb->prepare( $sql_ids, $params ) );
+        } else {
+            $order_ids = $wpdb->get_col( $sql_ids );
+        }
+    }
 
     // --- ANALYTICS ULTRA-RÁPIDO (SQL AGREGADO PARA KPIs E GRÁFICOS) ---
     $analytics = array(
