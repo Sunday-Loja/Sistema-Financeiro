@@ -4790,6 +4790,8 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
             'Troca de Mercadoria' => limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' ),
         );
+        $motivo_troca_ret  = sanitize_textarea_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+        $troca_destino_ret = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
         $total_novo = array_sum( array_values( $novos_pagamentos ) ) + $dep_bradesco + $dep_itau;
         $desconto_antes_val = sunday_obter_total_desconto_acerto( $pedido );
         $valor_bruto_val    = (float) $pedido->get_total() + $desconto_antes_val;
@@ -4797,6 +4799,8 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
 
         if ( empty( $motivo_ret ) ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> É obrigatório informar o motivo da retificação para fins de auditoria.</p></div></div>';
+        } elseif ( (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 ) > 0.005 && empty( $motivo_troca_ret ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong> na retificação, é obrigatório descrever a peça ou pedido de origem para auditoria.</p></div></div>';
         } elseif ( $novo_desconto > $valor_bruto_val + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> O desconto informado (R$ ' . esc_html( number_format( $novo_desconto, 2, ',', '.' ) ) . ') não pode ser maior que o valor bruto do pedido (R$ ' . esc_html( number_format( $valor_bruto_val, 2, ',', '.' ) ) . ').</p></div></div>';
         } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $novo_desconto > $desconto_antes_val + 0.01 ) {
@@ -4874,13 +4878,35 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 add_post_meta( $pedido_id, '_transacao_pagamento', $t_itau, false );
                 $pedido->add_meta_data( '_transacao_pagamento', $t_itau, false );
             }
-            if ( (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 ) <= 0.005 ) {
+            $valor_troca_ret = (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 );
+            if ( $valor_troca_ret <= 0.005 ) {
                 delete_post_meta( $pedido_id, '_motivo_troca_mercadoria' );
                 $pedido->delete_meta_data( '_motivo_troca_mercadoria' );
                 delete_post_meta( $pedido_id, '_troca_destino' );
                 $pedido->delete_meta_data( '_troca_destino' );
                 delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
                 $pedido->delete_meta_data( '_troca_pendente_estoque' );
+            } else {
+                $dest_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_destino', true );
+                $pend_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_pendente_estoque', true );
+                update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ret );
+                $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ret );
+                update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ret );
+                $pedido->update_meta_data( '_troca_destino', $troca_destino_ret );
+                $op_troca_ret = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                if ( $troca_destino_ret === 'estoque' ) {
+                    if ( $pend_anterior_ret !== '1' && ( $pend_anterior_ret === '' || $dest_anterior_ret !== 'estoque' ) ) {
+                        update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
+                        $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
+                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
+                    }
+                } else {
+                    delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
+                    $pedido->delete_meta_data( '_troca_pendente_estoque' );
+                    if ( $dest_anterior_ret !== 'loja' ) {
+                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
+                    }
+                }
             }
 
             // 3. Atualiza resumo no HPOS (para Bling e Dashboard) e processa comprovantes anexados
@@ -4946,7 +4972,9 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
     $desconto_atual    = sunday_obter_total_desconto_acerto( $pedido );
     $valor_sem_desconto = $total_pedido + $desconto_atual;
     $resumo_atual      = sunday_obter_texto_resumo_pagamentos( $pedido_id );
-    $cliente_manual = get_post_meta( $pedido_id, '_cliente_manual', true );
+    $cliente_manual      = get_post_meta( $pedido_id, '_cliente_manual', true );
+    $motivo_troca_atual  = (string) get_post_meta( $pedido_id, '_motivo_troca_mercadoria', true );
+    $troca_destino_atual = ( (string) get_post_meta( $pedido_id, '_troca_destino', true ) === 'loja' ) ? 'loja' : 'estoque';
     ?>
     <div class="wrap">
         <h1>✏️ Corrigir / Retificar Pagamento — Pedido #<?php echo esc_html( $pedido->get_order_number() ); ?></h1>
@@ -4982,6 +5010,17 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                         <tr><th><label for="ret_deposito_itau">🏦 Depósito (Itaú)</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_deposito_itau" id="ret_deposito_itau" value="<?php echo esc_attr( number_format( $vals['Depósito_Itau'], 2, ',', '.' ) ); ?>" class="ret-calc"><button type="button" class="button btn-ret-saldo" data-target="ret_deposito_itau" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
                         <tr><th><label for="ret_cheque">📄 Cheque</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_cheque" id="ret_cheque" value="<?php echo esc_attr( number_format( $vals['Cheque'], 2, ',', '.' ) ); ?>" class="ret-calc"><button type="button" class="button btn-ret-saldo" data-target="ret_cheque" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#f0f9ff; border-color:#bae6fd;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
                         <tr><th><label for="ret_troca" style="color:#0369a1;">🔄 Troca de Mercadoria</label></th><td><div style="display:flex; gap:6px; align-items:center;"><input type="text" name="pagto_troca" id="ret_troca" value="<?php echo esc_attr( number_format( $vals['Troca de Mercadoria'], 2, ',', '.' ) ); ?>" class="ret-calc" style="border-color:#38bdf8;"><button type="button" class="button btn-ret-saldo" data-target="ret_troca" style="font-size:11px; padding:2px 8px; font-weight:700; height:30px; color:#0369a1; background:#e0f2fe; border-color:#7dd3fc;" title="Preencher com o saldo restante">= Saldo</button></div></td></tr>
+                        <tr id="ret-box-troca-detalhes" style="display:<?php echo $vals['Troca de Mercadoria'] > 0.005 ? 'table-row' : 'none'; ?>; background:#f0f9ff;">
+                            <th><label for="ret_motivo_troca" style="color:#0369a1;">📝 Peça / Origem da Troca</label></th>
+                            <td>
+                                <textarea name="motivo_troca" id="ret_motivo_troca" rows="2" placeholder="Ex: Troca de 1 Brinco Argola (pedido #11980)" style="width:100%; border-color:#7dd3fc;"><?php echo esc_textarea( $motivo_troca_atual ); ?></textarea>
+                                <div style="margin-top:6px; font-size:12px;">
+                                    <strong>Destino da peça:</strong>
+                                    <label style="margin-left:8px;"><input type="radio" name="troca_destino" value="estoque" <?php checked( $troca_destino_atual, 'estoque' ); ?>> 📦 Vai para o Estoque (notificar conferência)</label>
+                                    <label style="margin-left:10px;"><input type="radio" name="troca_destino" value="loja" <?php checked( $troca_destino_atual, 'loja' ); ?>> 🏪 Troca pela Loja (apenas ciência)</label>
+                                </div>
+                            </td>
+                        </tr>
                         <tr>
                             <th><label for="ret_comprovantes" style="color:#1d4ed8;">📎 Anexar Comprovante</label></th>
                             <td>
@@ -5098,6 +5137,11 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
                 elS.innerText = 'Quitado (' + fmt(0) + ')';
                 elS.style.color = '#15803d';
             }
+            const boxTrocaRet = document.getElementById('ret-box-troca-detalhes');
+            if (boxTrocaRet) {
+                const vTrocaRet = limpar(document.getElementById('ret_troca').value);
+                boxTrocaRet.style.display = vTrocaRet > 0.005 ? 'table-row' : 'none';
+            }
         }
         campos.forEach(c => {
             fmtInput(c);
@@ -5178,6 +5222,12 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
             });
             if (partes.length === 0 && !ehVisaoGlobal) {
                 abrirRetAviso('💳 Informe a Forma de Pagamento', 'Preencha pelo menos uma <strong>Forma de Pagamento</strong> com valor maior que R$ 0,00.', document.getElementById('ret_dinheiro'));
+                return;
+            }
+            const vTrocaVal = limpar(document.getElementById('ret_troca').value);
+            const elMotTroca = document.getElementById('ret_motivo_troca');
+            if (vTrocaVal > 0.005 && elMotTroca && !elMotTroca.value.trim()) {
+                abrirRetAviso('🔄 Motivo da Troca Obrigatório', 'Ao informar um valor em <strong>🔄 Troca de Mercadoria</strong>, descreva qual peça foi trocada ou o pedido de origem.', elMotTroca);
                 return;
             }
 
