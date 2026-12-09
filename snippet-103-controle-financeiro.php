@@ -2727,6 +2727,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 }
 
                 $pagamentos_recebidos_agora = array(
+                    'Troca de Mercadoria' => $valor_troca_ind,
                     'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
                     'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
                     'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
@@ -2734,7 +2735,6 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
                     'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
                     'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
-                    'Troca de Mercadoria' => $valor_troca_ind,
                 );
                 $total_pago_agora = array_sum( array_values( $pagamentos_recebidos_agora ) );
 
@@ -2845,20 +2845,8 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 $saldo_restante_ped  = max( 0.0, round( $total_a_pagar_final - $pago_antes_acerto, 2 ) );
 
                 if ( $total_pago_agora > 0 ) {
-                    $operador_nome_tr = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
-                    if ( $valor_troca_ind > 0 ) {
-                        update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ind );
-                        update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ind );
-                        $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ind );
-                        $pedido->update_meta_data( '_troca_destino', $troca_destino_ind );
-                        if ( $troca_destino_ind === 'estoque' ) {
-                            update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
-                            $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
-                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
-                        } else {
-                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
-                        }
-                    }
+                    $operador_nome_tr  = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                    $troca_alocada_ind = 0.0;
                     foreach ( $pagamentos_recebidos_agora as $forma => $valor ) {
                         if ( $valor > 0 ) {
                             $instituicao  = $instituicoes[ $forma ] ?? '';
@@ -2867,8 +2855,24 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                             $troco_individual = round( $troco_individual + $excesso, 2 );
                             if ( $valor_gravar > 0 ) {
                                 registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor_gravar, $forma, $instituicao );
+                                if ( $forma === 'Troca de Mercadoria' ) {
+                                    $troca_alocada_ind = round( $troca_alocada_ind + $valor_gravar, 2 );
+                                }
                                 $saldo_restante_ped = max( 0.0, round( $saldo_restante_ped - $valor_gravar, 2 ) );
                             }
+                        }
+                    }
+                    if ( $troca_alocada_ind > 0.005 ) {
+                        update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ind );
+                        update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ind );
+                        $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ind );
+                        $pedido->update_meta_data( '_troca_destino', $troca_destino_ind );
+                        if ( $troca_destino_ind === 'estoque' ) {
+                            update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
+                            $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
+                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $troca_alocada_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
+                        } else {
+                            $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $troca_alocada_ind, 2, ',', '.' ), $operador_nome_tr, $motivo_troca_ind ) );
                         }
                     }
                 }
@@ -2920,6 +2924,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             $troca_destino_lote = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
 
             $pagamentos_recebidos_agora = array(
+                'Troca de Mercadoria' => $valor_troca_lote,
                 'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
                 'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
                 'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
@@ -2927,7 +2932,6 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
                 'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
                 'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
-                'Troca de Mercadoria' => $valor_troca_lote,
             );
             $total_pago_agora = array_sum( array_values( $pagamentos_recebidos_agora ) );
 
@@ -3033,8 +3037,9 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 $total_ped      = (float) $pedido_lote->get_total();
                 $pgs_anteriores = listar_pagamentos_de_pedido_diaadia( $pid_lote );
                 $ja_pago_antes  = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_anteriores ) );
-                $saldo_ped      = max( 0.0, round( $total_ped - $ja_pago_antes, 2 ) );
-                $alocado_agora  = 0.0;
+                $saldo_ped         = max( 0.0, round( $total_ped - $ja_pago_antes, 2 ) );
+                $alocado_agora     = 0.0;
+                $troca_alocada_ped = 0.0;
 
                 while ( $saldo_ped > 0.005 && isset( $fila_pagamentos[ $idx_fila ] ) ) {
                     $disponivel = (float) $fila_pagamentos[ $idx_fila ]['valor'];
@@ -3050,6 +3055,9 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                             $fila_pagamentos[ $idx_fila ]['forma'],
                             $fila_pagamentos[ $idx_fila ]['inst']
                         );
+                        if ( $fila_pagamentos[ $idx_fila ]['forma'] === 'Troca de Mercadoria' ) {
+                            $troca_alocada_ped = round( $troca_alocada_ped + $alocar, 2 );
+                        }
                         $alocado_agora                         = round( $alocado_agora + $alocar, 2 );
                         $saldo_ped                             = max( 0.0, round( $saldo_ped - $alocar, 2 ) );
                         $fila_pagamentos[ $idx_fila ]['valor'] = max( 0.0, round( $disponivel - $alocar, 2 ) );
@@ -3075,18 +3083,19 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                         }
                     }
                 }
-                if ( $valor_troca_lote > 0.005 ) {
+                if ( $troca_alocada_ped > 0.005 ) {
                     update_post_meta( $pid_lote, '_motivo_troca_mercadoria', $motivo_troca_lote );
                     update_post_meta( $pid_lote, '_troca_destino', $troca_destino_lote );
                     $pedido_lote->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_lote );
                     $pedido_lote->update_meta_data( '_troca_destino', $troca_destino_lote );
-                    if ( $idx_ped === 0 ) {
+                    if ( empty( $nota_troca_lote_gravada ) ) {
+                        $nota_troca_lote_gravada = true;
                         if ( $troca_destino_lote === 'estoque' ) {
                             update_post_meta( $pid_lote, '_troca_pendente_estoque', '1' );
                             $pedido_lote->update_meta_data( '_troca_pendente_estoque', '1' );
-                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — ESTOQUE): Crédito total de R$ %s registrado por %s. Peça(s): %s. [Aguardando conferência física no Estoque]', $ids_formatados, number_format( $valor_troca_lote, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
+                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — ESTOQUE): Crédito de R$ %s registrado por %s. Peça(s): %s. [Aguardando conferência física no Estoque]', $ids_formatados, number_format( $troca_alocada_ped, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
                         } else {
-                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — LOJA): Crédito total de R$ %s registrado por %s. Peça(s): %s. [Troca pela Loja — Estoque ciente]', $ids_formatados, number_format( $valor_troca_lote, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
+                            $pedido_lote->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA EM LOTE (%s — LOJA): Crédito de R$ %s registrado por %s. Peça(s): %s. [Troca pela Loja — Estoque ciente]', $ids_formatados, number_format( $troca_alocada_ped, 2, ',', '.' ), $operador_lote, $motivo_troca_lote ) );
                         }
                     }
                 }
@@ -4102,6 +4111,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             $troca_destino_vd = ( ( $_POST['troca_destino'] ?? 'loja' ) === 'estoque' ) ? 'estoque' : 'loja';
 
             $pagamentos = array(
+                'Troca de Mercadoria' => $valor_troca_vd,
                 'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
                 'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
                 'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
@@ -4109,7 +4119,6 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
                 'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
                 'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
-                'Troca de Mercadoria' => $valor_troca_vd,
             );
             $inst_deposito = sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) );
 
@@ -4168,30 +4177,18 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
 
                 $operador_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
                 $order->add_order_note( sprintf( '🏪 VENDA DIRETA DA LOJA (%s): Mercadoria retirada da prateleira física da loja no valor de %s por %s. (Não desconta Estoque Central)', $area_escolhida, wc_price( $valor_mercadoria ), $operador_nome ) );
-                if ( $valor_troca_vd > 0 ) {
-                    update_post_meta( $oid, '_motivo_troca_mercadoria', $motivo_troca_vd );
-                    update_post_meta( $oid, '_troca_destino', $troca_destino_vd );
-                    $order->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_vd );
-                    $order->update_meta_data( '_troca_destino', $troca_destino_vd );
-                    if ( $troca_destino_vd === 'estoque' ) {
-                        update_post_meta( $oid, '_troca_pendente_estoque', '1' );
-                        $order->update_meta_data( '_troca_pendente_estoque', '1' );
-                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
-                    } else {
-                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
-                    }
-                }
                 if ( $desconto_val > 0 ) {
                     update_post_meta( $oid, '_motivo_desconto_venda', $motivo_desc_vd );
                     $order->update_meta_data( '_motivo_desconto_venda', $motivo_desc_vd );
                     $order->add_order_note( sprintf( '🏷️ AUDITORIA FINANCEIRA: Desconto de Venda de R$ %s registrado por %s. Motivo: %s.', number_format( $desconto_val, 2, ',', '.' ), $operador_nome, $motivo_desc_vd ) );
                 }
 
-                // Registra as formas de pagamento (limitado ao total líquido; eventual troco fica apenas na nota de auditoria)
-                $total_final    = (float) $order->get_total();
-                $restante_vd    = max( 0.0, round( $total_final, 2 ) );
-                $total_pago     = 0.0;
-                $troco_vd       = 0.0;
+                // Registra as formas de pagamento (Troca alocada primeiro; eventual troco fica apenas na nota de auditoria)
+                $total_final      = (float) $order->get_total();
+                $restante_vd      = max( 0.0, round( $total_final, 2 ) );
+                $total_pago       = 0.0;
+                $troco_vd         = 0.0;
+                $troca_alocada_vd = 0.0;
                 foreach ( $pagamentos as $forma => $val ) {
                     if ( $val > 0 ) {
                         $inst       = ( $forma === 'Depósito' ) ? $inst_deposito : '';
@@ -4200,9 +4197,25 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                         $troco_vd   = round( $troco_vd + $excesso_vd, 2 );
                         if ( $val_gravar > 0 ) {
                             registrar_pagamento_para_pedido_diaadia( $oid, $val_gravar, $forma, $inst );
+                            if ( $forma === 'Troca de Mercadoria' ) {
+                                $troca_alocada_vd = round( $troca_alocada_vd + $val_gravar, 2 );
+                            }
                             $total_pago  = round( $total_pago + $val_gravar, 2 );
                             $restante_vd = max( 0.0, round( $restante_vd - $val_gravar, 2 ) );
                         }
+                    }
+                }
+                if ( $troca_alocada_vd > 0.005 ) {
+                    update_post_meta( $oid, '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    update_post_meta( $oid, '_troca_destino', $troca_destino_vd );
+                    $order->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    $order->update_meta_data( '_troca_destino', $troca_destino_vd );
+                    if ( $troca_destino_vd === 'estoque' ) {
+                        update_post_meta( $oid, '_troca_pendente_estoque', '1' );
+                        $order->update_meta_data( '_troca_pendente_estoque', '1' );
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
+                    } else {
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
                     }
                 }
                 if ( $troco_vd > 0.01 ) {
