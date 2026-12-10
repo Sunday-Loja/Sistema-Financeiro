@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-07 16:11:51
+ * Modificado em: 2026-12-10 15:42:25
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -24,6 +24,10 @@
 function limpar_valor_moeda_php( $valorFormatado ) {
     if ( empty( $valorFormatado ) || ! is_string( $valorFormatado ) ) {
         return 0.0;
+    }
+    $trim = trim( preg_replace( '/^R\$\s*/i', '', trim( $valorFormatado ) ) );
+    if ( preg_match( '/^\d+\.\d{1,2}$/', $trim ) ) {
+        return max( 0.0, (float) $trim );
     }
     $valorLimpo = preg_replace( '/[^\d,]/', '', $valorFormatado );
     $valorLimpo = str_replace( ',', '.', $valorLimpo );
