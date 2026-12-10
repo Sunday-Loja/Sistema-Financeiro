@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-10 16:36:00
+ * Modificado em: 2026-12-10 16:39:49
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1681,7 +1681,8 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         .sunday-fin-badge.parcial { background:#fef3c7; color:#b45309; }
         .sunday-fin-badge.concluido { background:#dcfce7; color:#15803d; }
         .sunday-fin-badge.cancelado { background:#fee2e2; color:#991b1b; }
-        .sunday-fin-summary-bar { position:sticky; bottom:0; background:#0f172a; color:#fff; padding:12px 20px; border-radius:8px; margin-top:14px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 -2px 10px rgba(0,0,0,0.12); z-index:10; }
+        .sunday-fin-summary-bar { position:sticky; bottom:10px; background:#0f172a; color:#fff; padding:12px 20px; border-radius:8px; margin-top:18px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 -2px 10px rgba(0,0,0,0.12); z-index:10; }
+        .sunday-fin-paginacao-bottom { margin-top:12px !important; margin-bottom:26px !important; }
         .btn-export-excel { background:#15803d !important; border-color:#15803d !important; color:#fff !important; font-weight:600 !important; }
         .btn-export-excel:hover { background:#166534 !important; }
         .btn-export-pdf { background:#b91c1c !important; border-color:#b91c1c !important; color:#fff !important; font-weight:600 !important; }
@@ -2270,7 +2271,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
 
         <!-- PAGINAÇÃO RÁPIDA -->
         <?php if ( $total_paginas > 1 ) : ?>
-            <div class="tablenav bottom" style="margin-top:10px;">
+            <div class="tablenav bottom sunday-fin-paginacao-bottom">
                 <div class="tablenav-pages">
                     <span class="displaying-num"><?php echo number_format_i18n( $total_registros ); ?> itens</span>
                     <span class="pagination-links">
