@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-10 15:45:54
+ * Modificado em: 2026-12-10 15:59:52
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -2607,20 +2607,46 @@ function sunday_ratear_desconto_lote( $saldos_por_id, $desconto_total ) {
 /**
  * 14. Renderiza e processa a página de Acerto Financeiro (Múltiplos Pagamentos + Desconto + Frete).
  */
-function renderizar_pagina_acerto_financeiro_diaadia() {
-    if ( ! current_user_can( 'edit_shop_orders' ) ) {
-        wp_die( __( 'Acesso negado', 'woocommerce' ) );
-    }
-    $usuario_atual = wp_get_current_user();
-    if ( sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) {
-        wp_die(
-            '🔒 Segregação de Funções Sunday: O perfil Estoque é responsável pela separação física dos pedidos e não realiza baixa financeira ou aplicação de descontos no caixa.',
-            'Acesso Restrito ao Caixa / Gerência',
-            array( 'response' => 403, 'back_link' => true )
-        );
+
+/**
+ * Executa handler POST em padrão PRG (Post-Redirect-Get).
+ * Retorna true se redirecionou/encerrou ou false se houve erro de validação.
+ */
+function sunday_executar_handler_prg( callable $fn ) {
+    ob_start();
+    $redirect_url = $fn();
+    $output       = ob_get_clean();
+
+    if ( is_string( $redirect_url ) && $redirect_url !== '' ) {
+        if ( ! headers_sent() ) {
+            wp_safe_redirect( $redirect_url );
+            exit;
+        }
+        echo '<div class="wrap"><div class="notice notice-success" style="padding:16px;"><p><strong>✅ Operação concluída!</strong> Redirecionando...</p></div></div>';
+        echo '<script>window.location.href = ' . wp_json_encode( $redirect_url ) . ';</script>';
+        return true;
     }
 
-    // --- PROCESSAMENTO DE CANCELAMENTO TOTAL DO PEDIDO PELA LOJA ---
+    if ( $output !== '' ) {
+        if ( doing_action( 'admin_init' ) && ! headers_sent() ) {
+            set_transient( 'sunday_post_err_' . get_current_user_id(), $output, 60 );
+        } else {
+            echo $output;
+        }
+    }
+    return false;
+}
+
+function sunday_exibir_erro_prg_transient() {
+    $key = 'sunday_post_err_' . get_current_user_id();
+    $err = get_transient( $key );
+    if ( ! empty( $err ) ) {
+        delete_transient( $key );
+        echo $err;
+    }
+}
+
+function sunday_processar_post_cancelamento_diaadia( $usuario_atual ) {
     if ( isset( $_POST['cancelar_pedido_total_loja'] ) && check_admin_referer( 'cancelar_pedido_loja_action', 'cancelar_pedido_loja_nonce' ) ) {
         $GLOBALS['sunday_processando_acerto_financeiro'] = true;
         $pid_cancel = intval( $_POST['pedido_id_cancelar'] ?? 0 );
@@ -2659,12 +2685,13 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             $p_cancel->save();
 
             $url_can = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&cancelado_ok=1&pedido_can=' . $pid_cancel );
-            echo '<div class="wrap"><div class="notice notice-warning" style="padding:16px; border-left-width:5px; font-size:14px;"><p><strong>❌ Cancelamento Registrado!</strong> Redirecionando para o painel...</p></div></div>';
-            echo '<script>window.location.href = ' . wp_json_encode( $url_can ) . ';</script>';
-            return;
+            return $url_can;
         }
     }
+    return null;
+}
 
+function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
     if ( isset( $_POST['finalizar_acerto_financeiro'] ) && check_admin_referer( 'acerto_financeiro_action', 'acerto_financeiro_nonce' ) ) {
         $GLOBALS['sunday_processando_acerto_financeiro'] = true;
 
@@ -3136,9 +3163,429 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
         }
 
         $url_redirecionamento = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&acerto=sucesso&pedidos_ok=' . rawurlencode( implode( ',', $pedido_ids ) ) );
-        echo '<div class="wrap"><div class="notice notice-success" style="padding:16px; border-left-width:5px; font-size:14px;"><p><strong>✅ Acerto Financeiro Confirmado!</strong> Redirecionando para o painel atualizado...</p></div></div>';
-        echo '<script>window.location.href = ' . wp_json_encode( $url_redirecionamento ) . ';</script>';
+        return $url_redirecionamento;
+    }
+    return null;
+}
+
+function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
+    if ( isset( $_POST['salvar_venda_direta_loja'] ) && check_admin_referer( 'venda_direta_loja_action', 'venda_direta_loja_nonce' ) ) {
+        $GLOBALS['sunday_processando_acerto_financeiro'] = true;
+
+        $cliente_nome   = sanitize_text_field( wp_unslash( $_POST['cliente_nome'] ?? '' ) );
+        $vendedor_nome  = sanitize_text_field( wp_unslash( $_POST['vendedor_nome'] ?? '' ) );
+        $area_escolhida = $visao_global ? sanitize_text_field( wp_unslash( $_POST['area_venda'] ?? 'L1' ) ) : $area_restrita;
+        $desc_pecas     = sanitize_text_field( wp_unslash( $_POST['desc_pecas'] ?? '' ) );
+
+        $valor_mercadoria = limpar_valor_moeda_php( $_POST['valor_mercadoria_direta'] ?? '0' );
+        $desconto_val     = limpar_valor_moeda_php( $_POST['desconto_direta'] ?? '0' );
+        $motivo_desc_vd   = sanitize_text_field( wp_unslash( $_POST['motivo_desconto_direta'] ?? '' ) );
+        $frete_val        = limpar_valor_moeda_php( $_POST['frete_direta'] ?? '0' );
+
+        if ( $valor_mercadoria <= 0 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe um valor maior que R$ 0,00 para a mercadoria retirada da loja.</p></div></div>';
+        } elseif ( $desconto_val > 0 && empty( $motivo_desc_vd ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao aplicar um Desconto na Venda Direta, é obrigatório informar o motivo do desconto para auditoria.</p></div></div>';
+        } elseif ( $desconto_val > $valor_mercadoria + $frete_val + 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> O Desconto não pode ser maior que o valor da mercadoria.</p></div></div>';
+        } else {
+            $valor_troca_vd   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
+            $motivo_troca_vd  = sanitize_text_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+            $troca_destino_vd = ( ( $_POST['troca_destino'] ?? 'loja' ) === 'estoque' ) ? 'estoque' : 'loja';
+
+            $pagamentos = array(
+                'Troca de Mercadoria' => $valor_troca_vd,
+                'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
+                'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
+                'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
+                'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
+                'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
+                'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
+                'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+            );
+            $inst_deposito = sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) );
+
+            if ( $valor_troca_vd > 0 && empty( $motivo_troca_vd ) ) {
+                echo '<div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong>, é obrigatório descrever a peça ou pedido de origem.</p></div>';
+            } elseif ( $pagamentos['Depósito'] > 0 && empty( $inst_deposito ) ) {
+                echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Se houver Depósito, selecione Bradesco ou Itaú.</p></div></div>';
+            } else {
+                // Cria pedido oficial no WooCommerce (HPOS) SEM descontar do Estoque Central
+                $order = wc_create_order();
+                $order->set_billing_first_name( $cliente_nome ?: 'Cliente Balcão (' . $area_escolhida . ')' );
+
+                // Adiciona a linha financeira de Mercadoria Retirada da Loja
+                $fee_merc = new WC_Order_Item_Fee();
+                $fee_merc->set_name( 'Mercadoria Retirada da Loja (' . $area_escolhida . ')' . ( ! empty( $desc_pecas ) ? ' - ' . $desc_pecas : '' ) );
+                $fee_merc->set_total( (float) $valor_mercadoria );
+                $fee_merc->set_tax_status( 'none' );
+                $order->add_item( $fee_merc );
+
+                $desconto_val = min( $desconto_val, round( $valor_mercadoria + $frete_val, 2 ) );
+                if ( $desconto_val > 0 ) {
+                    $fee_desc = new WC_Order_Item_Fee();
+                    $fee_desc->set_name( 'Desconto de Venda' . ( ! empty( $motivo_desc_vd ) ? ' - ' . $motivo_desc_vd : '' ) );
+                    $fee_desc->set_total( (float) -$desconto_val );
+                    $fee_desc->set_tax_status( 'none' );
+                    $order->add_item( $fee_desc );
+                }
+                if ( $frete_val > 0 ) {
+                    $fee_frete = new WC_Order_Item_Fee();
+                    $fee_frete->set_name( 'Frete Adicional' );
+                    $fee_frete->set_total( (float) $frete_val );
+                    $fee_frete->set_tax_status( 'none' );
+                    $order->add_item( $fee_frete );
+                }
+
+                $order->calculate_totals( true );
+                $order->save();
+                $oid = $order->get_id();
+
+                // Grava metadados de identificação de origem = Loja Direta (dual-write postmeta + HPOS)
+                $cli_final  = $cliente_nome ?: 'Cliente Balcão (' . $area_escolhida . ')';
+                $vend_final = $vendedor_nome ?: $usuario_atual->display_name;
+                $est_final  = 'PRÓPRIA LOJA (' . $area_escolhida . ')';
+                update_post_meta( $oid, '_area_pedido', $area_escolhida );
+                update_post_meta( $oid, '_cliente_manual', $cli_final );
+                update_post_meta( $oid, '_vendedor_pedido', $vend_final );
+                update_post_meta( $oid, '_estoque_pedido', $est_final );
+                update_post_meta( $oid, '_origem_venda', 'loja_direta' );
+                update_post_meta( $oid, '_valor_mercadoria_loja', $valor_mercadoria );
+                $order->update_meta_data( '_area_pedido', $area_escolhida );
+                $order->update_meta_data( '_cliente_manual', $cli_final );
+                $order->update_meta_data( '_vendedor_pedido', $vend_final );
+                $order->update_meta_data( '_estoque_pedido', $est_final );
+                $order->update_meta_data( '_origem_venda', 'loja_direta' );
+                $order->update_meta_data( '_valor_mercadoria_loja', $valor_mercadoria );
+
+                $operador_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                $order->add_order_note( sprintf( '🏪 VENDA DIRETA DA LOJA (%s): Mercadoria retirada da prateleira física da loja no valor de %s por %s. (Não desconta Estoque Central)', $area_escolhida, wc_price( $valor_mercadoria ), $operador_nome ) );
+                if ( $desconto_val > 0 ) {
+                    update_post_meta( $oid, '_motivo_desconto_venda', $motivo_desc_vd );
+                    $order->update_meta_data( '_motivo_desconto_venda', $motivo_desc_vd );
+                    $order->add_order_note( sprintf( '🏷️ AUDITORIA FINANCEIRA: Desconto de Venda de R$ %s registrado por %s. Motivo: %s.', number_format( $desconto_val, 2, ',', '.' ), $operador_nome, $motivo_desc_vd ) );
+                }
+
+                // Registra as formas de pagamento (Troca alocada primeiro; eventual troco fica apenas na nota de auditoria)
+                $total_final      = (float) $order->get_total();
+                $restante_vd      = max( 0.0, round( $total_final, 2 ) );
+                $total_pago       = 0.0;
+                $troco_vd         = 0.0;
+                $troca_alocada_vd = 0.0;
+                foreach ( $pagamentos as $forma => $val ) {
+                    if ( $val > 0 ) {
+                        $inst       = ( $forma === 'Depósito' ) ? $inst_deposito : '';
+                        $val_gravar = round( min( $val, $restante_vd ), 2 );
+                        $excesso_vd = max( 0.0, round( $val - $val_gravar, 2 ) );
+                        $troco_vd   = round( $troco_vd + $excesso_vd, 2 );
+                        if ( $val_gravar > 0 ) {
+                            registrar_pagamento_para_pedido_diaadia( $oid, $val_gravar, $forma, $inst );
+                            if ( $forma === 'Troca de Mercadoria' ) {
+                                $troca_alocada_vd = round( $troca_alocada_vd + $val_gravar, 2 );
+                            }
+                            $total_pago  = round( $total_pago + $val_gravar, 2 );
+                            $restante_vd = max( 0.0, round( $restante_vd - $val_gravar, 2 ) );
+                        }
+                    }
+                }
+                if ( $troca_alocada_vd > 0.005 ) {
+                    update_post_meta( $oid, '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    update_post_meta( $oid, '_troca_destino', $troca_destino_vd );
+                    $order->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_vd );
+                    $order->update_meta_data( '_troca_destino', $troca_destino_vd );
+                    if ( $troca_destino_vd === 'estoque' ) {
+                        update_post_meta( $oid, '_troca_pendente_estoque', '1' );
+                        $order->update_meta_data( '_troca_pendente_estoque', '1' );
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
+                    } else {
+                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
+                    }
+                }
+                if ( $troco_vd > 0.01 ) {
+                    $order->add_order_note( 'Venda Direta com troco de R$ ' . number_format( $troco_vd, 2, ',', '.' ) . ' devolvido ao cliente (não somado ao faturamento).' );
+                }
+
+                sunday_processar_upload_comprovantes( $oid, 'comprovantes_pagamento' );
+                sunday_atualizar_resumo_pagamento_bling( $order );
+
+                $saldo_final = $total_final - $total_pago;
+
+                if ( $total_final <= 0.009 ) {
+                    $order->set_status( 'completed', 'Venda direta da loja concluída com 100% de desconto (sem saldo a receber).' );
+                } elseif ( $total_pago <= 0 ) {
+                    $order->set_status( 'liberado', 'Venda direta da loja registrada aguardando pagamento.' );
+                } elseif ( $saldo_final <= 0.01 ) {
+                    $order->set_status( 'completed', 'Venda direta da loja quitada 100% no balcão.' );
+                } else {
+                    $order->set_status( 'pago-aguardando-r', 'Venda direta da loja com pagamento parcial. Saldo: ' . wc_price( $saldo_final ) );
+                }
+
+                $order->save();
+
+                $url_vd = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&acerto=sucesso&pedidos_ok=' . $oid );
+                return $url_vd;
+            }
+        }
+    }
+    return null;
+}
+
+function sunday_processar_post_retificacao_diaadia( $usuario_atual, $pedido ) {
+    $pedido_id = $pedido->get_id();
+    if ( isset( $_POST['confirmar_retificacao_pagamento'] ) && check_admin_referer( 'retificar_pagamento_action', 'retificar_pagamento_nonce' ) ) {
+        $GLOBALS['sunday_processando_acerto_financeiro'] = true;
+
+        $motivo_ret    = sanitize_textarea_field( wp_unslash( $_POST['motivo_retificacao'] ?? '' ) );
+        $novo_desconto = limpar_valor_moeda_php( $_POST['ret_desconto'] ?? '0' );
+        $dep_bradesco  = limpar_valor_moeda_php( $_POST['pagto_deposito_bradesco'] ?? '0' );
+        $dep_itau      = limpar_valor_moeda_php( $_POST['pagto_deposito_itau'] ?? '0' );
+        $novos_pagamentos = array(
+            'Dinheiro' => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
+            'Crédito'  => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
+            'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
+            'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
+            'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
+            'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
+            'Troca de Mercadoria' => limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' ),
+        );
+        $motivo_troca_ret  = sanitize_textarea_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
+        $troca_destino_ret = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
+        $total_novo = array_sum( array_values( $novos_pagamentos ) ) + $dep_bradesco + $dep_itau;
+        $desconto_antes_val = sunday_obter_total_desconto_acerto( $pedido );
+        $valor_bruto_val    = (float) $pedido->get_total() + $desconto_antes_val;
+        $liquido_previsto   = max( 0.0, $valor_bruto_val - $novo_desconto );
+
+        if ( empty( $motivo_ret ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> É obrigatório informar o motivo da retificação para fins de auditoria.</p></div></div>';
+        } elseif ( (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 ) > 0.005 && empty( $motivo_troca_ret ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong> na retificação, é obrigatório descrever a peça ou pedido de origem para auditoria.</p></div></div>';
+        } elseif ( $novo_desconto > $valor_bruto_val + 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> O desconto informado (R$ ' . esc_html( number_format( $novo_desconto, 2, ',', '.' ) ) . ') não pode ser maior que o valor bruto do pedido (R$ ' . esc_html( number_format( $valor_bruto_val, 2, ',', '.' ) ) . ').</p></div></div>';
+        } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $novo_desconto > $desconto_antes_val + 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Segurança Anti-Fraude):</strong> Este pedido já estava <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja não podem aumentar o desconto após a quitação (desconto atual: R$ ' . esc_html( number_format( $desconto_antes_val, 2, ',', '.' ) ) . '). Para conceder desconto adicional em venda já concluída, solicite à Gerência/Admin.</p></div></div>';
+        } elseif ( $total_novo <= 0.005 && ! ( sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && ! sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe pelo menos uma forma de pagamento com valor maior que R$ 0,00. Apenas a Gerência/Admin pode zerar e reabrir um pedido.</p></div></div>';
+        } elseif ( $total_novo > $liquido_previsto + 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> A soma das formas de pagamento informadas (R$ ' . esc_html( number_format( $total_novo, 2, ',', '.' ) ) . ') ultrapassa o valor líquido do pedido (R$ ' . esc_html( number_format( $liquido_previsto, 2, ',', '.' ) ) . '). Verifique se você esqueceu de zerar a forma de pagamento anterior.</p></div></div>';
+        } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $total_novo < $liquido_previsto - 0.01 ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Segurança Anti-Fraude):</strong> Este pedido já estava <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja podem alterar apenas as modalidades de pagamento (ex: de Cartão para Pix), sendo obrigatório cobrir o valor total do pedido (R$ ' . esc_html( number_format( $liquido_previsto, 2, ',', '.' ) ) . '). Para reabrir ou estornar vendas já concluídas, solicite à Gerência/Admin.</p></div></div>';
+        } else {
+            // 1. Captura exatamente como estava ANTES para auditoria imutável
+            $resumo_antes   = sunday_obter_texto_resumo_pagamentos( $pedido_id );
+            $desconto_antes = sunday_obter_total_desconto_acerto( $pedido );
+
+            // 1.5. Atualiza Desconto de Venda se foi alterado (sem mexer nas taxas de Frete, Mercadoria da Loja ou Devolução)
+            if ( abs( $novo_desconto - $desconto_antes ) > 0.005 ) {
+                foreach ( $pedido->get_fees() as $fee_id => $fee_obj ) {
+                    $f_val  = (float) $fee_obj->get_total();
+                    $f_name = (string) $fee_obj->get_name();
+                    // Remove apenas taxas negativas de desconto (que NÃO iniciam com 'Devolu')
+                    if ( $f_val < 0 && stripos( $f_name, 'Devolu' ) !== 0 ) {
+                        $pedido->remove_item( $fee_id );
+                    }
+                }
+                if ( $novo_desconto > 0 ) {
+                    $nova_fee_desc = new WC_Order_Item_Fee();
+                    $nova_fee_desc->set_name( 'Desconto de Venda - ' . wp_trim_words( $motivo_ret, 8, '...' ) );
+                    $nova_fee_desc->set_total( (float) -$novo_desconto );
+                    $nova_fee_desc->set_tax_status( 'none' );
+                    $pedido->add_item( $nova_fee_desc );
+                    update_post_meta( $pedido_id, '_motivo_desconto_venda', $motivo_ret );
+                    $pedido->update_meta_data( '_motivo_desconto_venda', $motivo_ret );
+                } else {
+                    delete_post_meta( $pedido_id, '_motivo_desconto_venda' );
+                    $pedido->delete_meta_data( '_motivo_desconto_venda' );
+                }
+                $pedido->calculate_totals( true );
+            }
+
+            // 2. Remove os registros antigos de _transacao_pagamento e grava os corrigidos
+            delete_post_meta( $pedido_id, '_transacao_pagamento' );
+            $pedido->delete_meta_data( '_transacao_pagamento' );
+            foreach ( $novos_pagamentos as $forma => $val ) {
+                if ( $val > 0 ) {
+                    $transacao = array(
+                        'valor'           => floatval( $val ),
+                        'forma_pagamento' => sanitize_text_field( $forma ),
+                        'data_utc'        => current_time( 'mysql', 1 ),
+                        'usuario_id'      => get_current_user_id(),
+                    );
+                    add_post_meta( $pedido_id, '_transacao_pagamento', $transacao, false );
+                    $pedido->add_meta_data( '_transacao_pagamento', $transacao, false );
+                }
+            }
+            if ( $dep_bradesco > 0 ) {
+                $t_brad = array(
+                    'valor'           => floatval( $dep_bradesco ),
+                    'forma_pagamento' => 'Depósito',
+                    'instituicao'     => 'Bradesco',
+                    'data_utc'        => current_time( 'mysql', 1 ),
+                    'usuario_id'      => get_current_user_id(),
+                );
+                add_post_meta( $pedido_id, '_transacao_pagamento', $t_brad, false );
+                $pedido->add_meta_data( '_transacao_pagamento', $t_brad, false );
+            }
+            if ( $dep_itau > 0 ) {
+                $t_itau = array(
+                    'valor'           => floatval( $dep_itau ),
+                    'forma_pagamento' => 'Depósito',
+                    'instituicao'     => 'Itaú',
+                    'data_utc'        => current_time( 'mysql', 1 ),
+                    'usuario_id'      => get_current_user_id(),
+                );
+                add_post_meta( $pedido_id, '_transacao_pagamento', $t_itau, false );
+                $pedido->add_meta_data( '_transacao_pagamento', $t_itau, false );
+            }
+            $valor_troca_ret = (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 );
+            if ( $valor_troca_ret <= 0.005 ) {
+                delete_post_meta( $pedido_id, '_motivo_troca_mercadoria' );
+                $pedido->delete_meta_data( '_motivo_troca_mercadoria' );
+                delete_post_meta( $pedido_id, '_troca_destino' );
+                $pedido->delete_meta_data( '_troca_destino' );
+                delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
+                $pedido->delete_meta_data( '_troca_pendente_estoque' );
+            } else {
+                $dest_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_destino', true );
+                $pend_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_pendente_estoque', true );
+                update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ret );
+                $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ret );
+                update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ret );
+                $pedido->update_meta_data( '_troca_destino', $troca_destino_ret );
+                $op_troca_ret = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                if ( $troca_destino_ret === 'estoque' ) {
+                    if ( $pend_anterior_ret !== '1' && ( $pend_anterior_ret === '' || $dest_anterior_ret !== 'estoque' ) ) {
+                        update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
+                        $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
+                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
+                    }
+                } else {
+                    delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
+                    $pedido->delete_meta_data( '_troca_pendente_estoque' );
+                    if ( $dest_anterior_ret !== 'loja' ) {
+                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
+                    }
+                }
+            }
+
+            // 3. Atualiza resumo no HPOS (para Bling e Dashboard) e processa comprovantes anexados
+            sunday_processar_upload_comprovantes( $pedido_id, 'comprovantes_pagamento' );
+            sunday_atualizar_resumo_pagamento_bling( $pedido );
+            $resumo_depois = sunday_obter_texto_resumo_pagamentos( $pedido_id );
+
+            // 4. Grava Nota de Auditoria Imutável ANTES -> DEPOIS + Motivo
+            $op_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+            $linha_desc_aud = ( abs( $novo_desconto - $desconto_antes ) > 0.005 )
+                ? sprintf( "\n• DESCONTO ANTES: R$ %s -> DEPOIS: R$ %s", number_format( $desconto_antes, 2, ',', '.' ), number_format( $novo_desconto, 2, ',', '.' ) )
+                : '';
+            $nota_auditoria = sprintf(
+                "✏️ AUDITORIA — RETIFICAÇÃO DE PAGAMENTO/DESCONTO por %s:\n• PAGAMENTO ANTES: %s\n• PAGAMENTO DEPOIS: %s%s\n• MOTIVO INFORMADO: %s",
+                $op_nome,
+                $resumo_antes,
+                $resumo_depois,
+                $linha_desc_aud,
+                $motivo_ret
+            );
+            $pedido->add_order_note( $nota_auditoria );
+
+            // 5. Reavalia status (Concluído vs Pedido pronto quando zerado por Admin/Dono vs Pago parcialmente)
+            $total_pedido = (float) $pedido->get_total();
+            $saldo_novo   = $total_pedido - $total_novo;
+            if ( $total_novo <= 0.005 && $saldo_novo > 0.01 ) {
+                delete_post_meta( $pedido_id, '_pedido_lider_acerto' );
+                $pedido->delete_meta_data( '_pedido_lider_acerto' );
+                $pedido->set_status( 'liberado' );
+            } elseif ( $saldo_novo <= 0.01 ) {
+                $pedido->set_status( 'completed' );
+            } else {
+                $pedido->set_status( 'pago-aguardando-r' );
+            }
+            $pedido->save();
+
+            $url_volta = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&retificado_ok=1&pedido_ret=' . rawurlencode( '#' . $pedido->get_order_number() ) );
+            return $url_volta;
+        }
+    }
+    return null;
+}
+
+add_action( 'admin_init', function() {
+    if ( ! is_admin() || ( $_SERVER['REQUEST_METHOD'] ?? '' ) !== 'POST' || ! empty( $GLOBALS['sunday_prg_handled'] ) ) {
         return;
+    }
+    $page_prg = sanitize_key( wp_unslash( $_GET['page'] ?? '' ) );
+    if ( $page_prg === 'financeiro-loja-acerto' && ( isset( $_POST['cancelar_pedido_total_loja'] ) || isset( $_POST['finalizar_acerto_financeiro'] ) ) ) {
+        if ( ! current_user_can( 'edit_shop_orders' ) ) {
+            wp_die( __( 'Acesso negado', 'woocommerce' ) );
+        }
+        $u_prg = wp_get_current_user();
+        if ( sunday_usuario_eh_apenas_estoque( $u_prg ) ) {
+            wp_die(
+                '🔒 Segregação de Funções Sunday: O perfil Estoque é responsável pela separação física dos pedidos e não realiza baixa financeira ou aplicação de descontos no caixa.',
+                'Acesso Restrito ao Caixa / Gerência',
+                array( 'response' => 403, 'back_link' => true )
+            );
+        }
+        $GLOBALS['sunday_prg_handled'] = true;
+        if ( isset( $_POST['cancelar_pedido_total_loja'] ) ) {
+            sunday_executar_handler_prg( function() use ( $u_prg ) { return sunday_processar_post_cancelamento_diaadia( $u_prg ); } );
+        } else {
+            sunday_executar_handler_prg( function() use ( $u_prg ) { return sunday_processar_post_acerto_diaadia( $u_prg ); } );
+        }
+    } elseif ( $page_prg === 'financeiro-venda-direta' && isset( $_POST['salvar_venda_direta_loja'] ) ) {
+        if ( ! current_user_can( 'edit_shop_orders' ) ) {
+            wp_die( __( 'Acesso negado', 'woocommerce' ) );
+        }
+        $u_prg = wp_get_current_user();
+        if ( sunday_usuario_eh_apenas_estoque( $u_prg ) ) {
+            wp_die( '🔒 Segregação de Funções Sunday: O perfil Estoque não realiza vendas diretas de balcão.', 'Acesso Restrito ao Caixa / Gerência', array( 'response' => 403, 'back_link' => true ) );
+        }
+        $GLOBALS['sunday_prg_handled'] = true;
+        sunday_executar_handler_prg( function() use ( $u_prg ) { return sunday_processar_post_venda_direta_diaadia( $u_prg ); } );
+    } elseif ( $page_prg === 'financeiro-retificar-pagamento' && isset( $_POST['confirmar_retificacao_pagamento'] ) ) {
+        if ( ! current_user_can( 'edit_shop_orders' ) ) {
+            wp_die( 'Acesso negado.' );
+        }
+        $u_prg = wp_get_current_user();
+        if ( sunday_usuario_eh_apenas_estoque( $u_prg ) ) {
+            wp_die( '🔒 Segregação de Funções: O perfil Estoque não realiza retificações financeiras de caixa.', 'Acesso Restrito', array( 'response' => 403, 'back_link' => true ) );
+        }
+        $pid_prg = intval( $_REQUEST['pedido_id'] ?? 0 );
+        $ped_prg = wc_get_order( $pid_prg );
+        if ( ! $ped_prg || ! verificar_permissao_visualizacao_pedido_diaadia( $ped_prg, $u_prg ) ) {
+            wp_die( '🔒 Pedido não encontrado ou você não tem permissão para retificar pedido de outra loja.', 'Acesso Negado', array( 'response' => 403, 'back_link' => true ) );
+        }
+        if ( ! in_array( $ped_prg->get_status(), array( 'completed', 'pago-aguardando-r' ), true ) ) {
+            wp_die( '🔒 Bloqueio de Segurança: Apenas pedidos com status "Concluído" ou "Pago parcialmente" podem ser retificados por esta tela.', 'Status Inválido para Retificação', array( 'response' => 403, 'back_link' => true ) );
+        }
+        if ( ! sunday_usuario_tem_visao_global_financeiro( $u_prg ) && ! sunday_pedido_no_mes_atual( $ped_prg ) ) {
+            wp_die( '🔒 Fechamento Mensal Sunday: Lojas podem retificar apenas pedidos do mês atual. Para corrigir pedidos de meses anteriores, solicite à Gerência/Administração (Domingo, Ornella ou Admin).', 'Mês Fechado para Retificação', array( 'response' => 403, 'back_link' => true ) );
+        }
+        $GLOBALS['sunday_prg_handled'] = true;
+        sunday_executar_handler_prg( function() use ( $u_prg, $ped_prg ) { return sunday_processar_post_retificacao_diaadia( $u_prg, $ped_prg ); } );
+    }
+} );
+
+function renderizar_pagina_acerto_financeiro_diaadia() {
+    if ( ! current_user_can( 'edit_shop_orders' ) ) {
+        wp_die( __( 'Acesso negado', 'woocommerce' ) );
+    }
+    $usuario_atual = wp_get_current_user();
+    if ( sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) {
+        wp_die(
+            '🔒 Segregação de Funções Sunday: O perfil Estoque é responsável pela separação física dos pedidos e não realiza baixa financeira ou aplicação de descontos no caixa.',
+            'Acesso Restrito ao Caixa / Gerência',
+            array( 'response' => 403, 'back_link' => true )
+        );
+    }
+
+    // --- PROCESSAMENTO DE CANCELAMENTO TOTAL DO PEDIDO PELA LOJA ---
+    sunday_exibir_erro_prg_transient();
+    if ( empty( $GLOBALS['sunday_prg_handled'] ) && isset( $_POST['cancelar_pedido_total_loja'] ) ) {
+        if ( sunday_executar_handler_prg( function() use ( $usuario_atual ) { return sunday_processar_post_cancelamento_diaadia( $usuario_atual ); } ) ) { return; }
+    }
+
+    if ( empty( $GLOBALS['sunday_prg_handled'] ) && isset( $_POST['finalizar_acerto_financeiro'] ) ) {
+        if ( sunday_executar_handler_prg( function() use ( $usuario_atual ) { return sunday_processar_post_acerto_diaadia( $usuario_atual ); } ) ) { return; }
     }
 
     $pedido_ids_string = isset( $_GET['pedido_ids'] ) ? sanitize_text_field( wp_unslash( $_GET['pedido_ids'] ) ) : '';
@@ -4122,165 +4569,9 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
     $area_restrita = sunday_obter_area_restrita_usuario( $usuario_atual );
 
     // Processamento da Nova Venda Direta da Loja
-    if ( isset( $_POST['salvar_venda_direta_loja'] ) && check_admin_referer( 'venda_direta_loja_action', 'venda_direta_loja_nonce' ) ) {
-        $GLOBALS['sunday_processando_acerto_financeiro'] = true;
-
-        $cliente_nome   = sanitize_text_field( wp_unslash( $_POST['cliente_nome'] ?? '' ) );
-        $vendedor_nome  = sanitize_text_field( wp_unslash( $_POST['vendedor_nome'] ?? '' ) );
-        $area_escolhida = $visao_global ? sanitize_text_field( wp_unslash( $_POST['area_venda'] ?? 'L1' ) ) : $area_restrita;
-        $desc_pecas     = sanitize_text_field( wp_unslash( $_POST['desc_pecas'] ?? '' ) );
-
-        $valor_mercadoria = limpar_valor_moeda_php( $_POST['valor_mercadoria_direta'] ?? '0' );
-        $desconto_val     = limpar_valor_moeda_php( $_POST['desconto_direta'] ?? '0' );
-        $motivo_desc_vd   = sanitize_text_field( wp_unslash( $_POST['motivo_desconto_direta'] ?? '' ) );
-        $frete_val        = limpar_valor_moeda_php( $_POST['frete_direta'] ?? '0' );
-
-        if ( $valor_mercadoria <= 0 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe um valor maior que R$ 0,00 para a mercadoria retirada da loja.</p></div></div>';
-        } elseif ( $desconto_val > 0 && empty( $motivo_desc_vd ) ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao aplicar um Desconto na Venda Direta, é obrigatório informar o motivo do desconto para auditoria.</p></div></div>';
-        } elseif ( $desconto_val > $valor_mercadoria + $frete_val + 0.01 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> O Desconto não pode ser maior que o valor da mercadoria.</p></div></div>';
-        } else {
-            $valor_troca_vd   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
-            $motivo_troca_vd  = sanitize_text_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
-            $troca_destino_vd = ( ( $_POST['troca_destino'] ?? 'loja' ) === 'estoque' ) ? 'estoque' : 'loja';
-
-            $pagamentos = array(
-                'Troca de Mercadoria' => $valor_troca_vd,
-                'Dinheiro'            => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
-                'Crédito'             => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
-                'Débito'              => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
-                'Pix'                 => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
-                'Boleto'              => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-                'Depósito'            => limpar_valor_moeda_php( $_POST['pagto_deposito'] ?? '0' ),
-                'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
-            );
-            $inst_deposito = sanitize_text_field( wp_unslash( $_POST['pagto_deposito_inst'] ?? '' ) );
-
-            if ( $valor_troca_vd > 0 && empty( $motivo_troca_vd ) ) {
-                echo '<div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong>, é obrigatório descrever a peça ou pedido de origem.</p></div>';
-            } elseif ( $pagamentos['Depósito'] > 0 && empty( $inst_deposito ) ) {
-                echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Se houver Depósito, selecione Bradesco ou Itaú.</p></div></div>';
-            } else {
-                // Cria pedido oficial no WooCommerce (HPOS) SEM descontar do Estoque Central
-                $order = wc_create_order();
-                $order->set_billing_first_name( $cliente_nome ?: 'Cliente Balcão (' . $area_escolhida . ')' );
-
-                // Adiciona a linha financeira de Mercadoria Retirada da Loja
-                $fee_merc = new WC_Order_Item_Fee();
-                $fee_merc->set_name( 'Mercadoria Retirada da Loja (' . $area_escolhida . ')' . ( ! empty( $desc_pecas ) ? ' - ' . $desc_pecas : '' ) );
-                $fee_merc->set_total( (float) $valor_mercadoria );
-                $fee_merc->set_tax_status( 'none' );
-                $order->add_item( $fee_merc );
-
-                $desconto_val = min( $desconto_val, round( $valor_mercadoria + $frete_val, 2 ) );
-                if ( $desconto_val > 0 ) {
-                    $fee_desc = new WC_Order_Item_Fee();
-                    $fee_desc->set_name( 'Desconto de Venda' . ( ! empty( $motivo_desc_vd ) ? ' - ' . $motivo_desc_vd : '' ) );
-                    $fee_desc->set_total( (float) -$desconto_val );
-                    $fee_desc->set_tax_status( 'none' );
-                    $order->add_item( $fee_desc );
-                }
-                if ( $frete_val > 0 ) {
-                    $fee_frete = new WC_Order_Item_Fee();
-                    $fee_frete->set_name( 'Frete Adicional' );
-                    $fee_frete->set_total( (float) $frete_val );
-                    $fee_frete->set_tax_status( 'none' );
-                    $order->add_item( $fee_frete );
-                }
-
-                $order->calculate_totals( true );
-                $order->save();
-                $oid = $order->get_id();
-
-                // Grava metadados de identificação de origem = Loja Direta (dual-write postmeta + HPOS)
-                $cli_final  = $cliente_nome ?: 'Cliente Balcão (' . $area_escolhida . ')';
-                $vend_final = $vendedor_nome ?: $usuario_atual->display_name;
-                $est_final  = 'PRÓPRIA LOJA (' . $area_escolhida . ')';
-                update_post_meta( $oid, '_area_pedido', $area_escolhida );
-                update_post_meta( $oid, '_cliente_manual', $cli_final );
-                update_post_meta( $oid, '_vendedor_pedido', $vend_final );
-                update_post_meta( $oid, '_estoque_pedido', $est_final );
-                update_post_meta( $oid, '_origem_venda', 'loja_direta' );
-                update_post_meta( $oid, '_valor_mercadoria_loja', $valor_mercadoria );
-                $order->update_meta_data( '_area_pedido', $area_escolhida );
-                $order->update_meta_data( '_cliente_manual', $cli_final );
-                $order->update_meta_data( '_vendedor_pedido', $vend_final );
-                $order->update_meta_data( '_estoque_pedido', $est_final );
-                $order->update_meta_data( '_origem_venda', 'loja_direta' );
-                $order->update_meta_data( '_valor_mercadoria_loja', $valor_mercadoria );
-
-                $operador_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
-                $order->add_order_note( sprintf( '🏪 VENDA DIRETA DA LOJA (%s): Mercadoria retirada da prateleira física da loja no valor de %s por %s. (Não desconta Estoque Central)', $area_escolhida, wc_price( $valor_mercadoria ), $operador_nome ) );
-                if ( $desconto_val > 0 ) {
-                    update_post_meta( $oid, '_motivo_desconto_venda', $motivo_desc_vd );
-                    $order->update_meta_data( '_motivo_desconto_venda', $motivo_desc_vd );
-                    $order->add_order_note( sprintf( '🏷️ AUDITORIA FINANCEIRA: Desconto de Venda de R$ %s registrado por %s. Motivo: %s.', number_format( $desconto_val, 2, ',', '.' ), $operador_nome, $motivo_desc_vd ) );
-                }
-
-                // Registra as formas de pagamento (Troca alocada primeiro; eventual troco fica apenas na nota de auditoria)
-                $total_final      = (float) $order->get_total();
-                $restante_vd      = max( 0.0, round( $total_final, 2 ) );
-                $total_pago       = 0.0;
-                $troco_vd         = 0.0;
-                $troca_alocada_vd = 0.0;
-                foreach ( $pagamentos as $forma => $val ) {
-                    if ( $val > 0 ) {
-                        $inst       = ( $forma === 'Depósito' ) ? $inst_deposito : '';
-                        $val_gravar = round( min( $val, $restante_vd ), 2 );
-                        $excesso_vd = max( 0.0, round( $val - $val_gravar, 2 ) );
-                        $troco_vd   = round( $troco_vd + $excesso_vd, 2 );
-                        if ( $val_gravar > 0 ) {
-                            registrar_pagamento_para_pedido_diaadia( $oid, $val_gravar, $forma, $inst );
-                            if ( $forma === 'Troca de Mercadoria' ) {
-                                $troca_alocada_vd = round( $troca_alocada_vd + $val_gravar, 2 );
-                            }
-                            $total_pago  = round( $total_pago + $val_gravar, 2 );
-                            $restante_vd = max( 0.0, round( $restante_vd - $val_gravar, 2 ) );
-                        }
-                    }
-                }
-                if ( $troca_alocada_vd > 0.005 ) {
-                    update_post_meta( $oid, '_motivo_troca_mercadoria', $motivo_troca_vd );
-                    update_post_meta( $oid, '_troca_destino', $troca_destino_vd );
-                    $order->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_vd );
-                    $order->update_meta_data( '_troca_destino', $troca_destino_vd );
-                    if ( $troca_destino_vd === 'estoque' ) {
-                        update_post_meta( $oid, '_troca_pendente_estoque', '1' );
-                        $order->update_meta_data( '_troca_pendente_estoque', '1' );
-                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
-                    } else {
-                        $order->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $troca_alocada_vd, 2, ',', '.' ), $operador_nome, $motivo_troca_vd ) );
-                    }
-                }
-                if ( $troco_vd > 0.01 ) {
-                    $order->add_order_note( 'Venda Direta com troco de R$ ' . number_format( $troco_vd, 2, ',', '.' ) . ' devolvido ao cliente (não somado ao faturamento).' );
-                }
-
-                sunday_processar_upload_comprovantes( $oid, 'comprovantes_pagamento' );
-                sunday_atualizar_resumo_pagamento_bling( $order );
-
-                $saldo_final = $total_final - $total_pago;
-
-                if ( $total_final <= 0.009 ) {
-                    $order->set_status( 'completed', 'Venda direta da loja concluída com 100% de desconto (sem saldo a receber).' );
-                } elseif ( $total_pago <= 0 ) {
-                    $order->set_status( 'liberado', 'Venda direta da loja registrada aguardando pagamento.' );
-                } elseif ( $saldo_final <= 0.01 ) {
-                    $order->set_status( 'completed', 'Venda direta da loja quitada 100% no balcão.' );
-                } else {
-                    $order->set_status( 'pago-aguardando-r', 'Venda direta da loja com pagamento parcial. Saldo: ' . wc_price( $saldo_final ) );
-                }
-
-                $order->save();
-
-                $url_vd = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&acerto=sucesso&pedidos_ok=' . $oid );
-                echo '<div class="wrap"><div class="notice notice-success" style="padding:16px; border-left-width:5px; font-size:14px;"><p><strong>🏪 Venda Direta da Loja Confirmada!</strong> Redirecionando para o painel...</p></div></div>';
-                echo '<script>window.location.href = ' . wp_json_encode( $url_vd ) . ';</script>';
-                return;
-            }
-        }
+    sunday_exibir_erro_prg_transient();
+    if ( empty( $GLOBALS['sunday_prg_handled'] ) && isset( $_POST['salvar_venda_direta_loja'] ) ) {
+        if ( sunday_executar_handler_prg( function() use ( $usuario_atual ) { return sunday_processar_post_venda_direta_diaadia( $usuario_atual ); } ) ) { return; }
     }
     ?>
     <div class="wrap">
@@ -4855,180 +5146,9 @@ function renderizar_pagina_retificar_pagamento_diaadia() {
     }
 
     // --- PROCESSAMENTO DA RETIFICAÇÃO ---
-    if ( isset( $_POST['confirmar_retificacao_pagamento'] ) && check_admin_referer( 'retificar_pagamento_action', 'retificar_pagamento_nonce' ) ) {
-        $GLOBALS['sunday_processando_acerto_financeiro'] = true;
-
-        $motivo_ret    = sanitize_textarea_field( wp_unslash( $_POST['motivo_retificacao'] ?? '' ) );
-        $novo_desconto = limpar_valor_moeda_php( $_POST['ret_desconto'] ?? '0' );
-        $dep_bradesco  = limpar_valor_moeda_php( $_POST['pagto_deposito_bradesco'] ?? '0' );
-        $dep_itau      = limpar_valor_moeda_php( $_POST['pagto_deposito_itau'] ?? '0' );
-        $novos_pagamentos = array(
-            'Dinheiro' => limpar_valor_moeda_php( $_POST['pagto_dinheiro'] ?? '0' ),
-            'Crédito'  => limpar_valor_moeda_php( $_POST['pagto_credito'] ?? '0' ),
-            'Débito'   => limpar_valor_moeda_php( $_POST['pagto_debito'] ?? '0' ),
-            'Pix'      => limpar_valor_moeda_php( $_POST['pagto_pix'] ?? '0' ),
-            'Boleto'   => limpar_valor_moeda_php( $_POST['pagto_boleto'] ?? '0' ),
-            'Cheque'              => limpar_valor_moeda_php( $_POST['pagto_cheque'] ?? '0' ),
-            'Troca de Mercadoria' => limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' ),
-        );
-        $motivo_troca_ret  = sanitize_textarea_field( wp_unslash( $_POST['motivo_troca'] ?? '' ) );
-        $troca_destino_ret = ( ( $_POST['troca_destino'] ?? 'estoque' ) === 'loja' ) ? 'loja' : 'estoque';
-        $total_novo = array_sum( array_values( $novos_pagamentos ) ) + $dep_bradesco + $dep_itau;
-        $desconto_antes_val = sunday_obter_total_desconto_acerto( $pedido );
-        $valor_bruto_val    = (float) $pedido->get_total() + $desconto_antes_val;
-        $liquido_previsto   = max( 0.0, $valor_bruto_val - $novo_desconto );
-
-        if ( empty( $motivo_ret ) ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> É obrigatório informar o motivo da retificação para fins de auditoria.</p></div></div>';
-        } elseif ( (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 ) > 0.005 && empty( $motivo_troca_ret ) ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao informar uma <strong>Troca de Mercadoria</strong> na retificação, é obrigatório descrever a peça ou pedido de origem para auditoria.</p></div></div>';
-        } elseif ( $novo_desconto > $valor_bruto_val + 0.01 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> O desconto informado (R$ ' . esc_html( number_format( $novo_desconto, 2, ',', '.' ) ) . ') não pode ser maior que o valor bruto do pedido (R$ ' . esc_html( number_format( $valor_bruto_val, 2, ',', '.' ) ) . ').</p></div></div>';
-        } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $novo_desconto > $desconto_antes_val + 0.01 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Segurança Anti-Fraude):</strong> Este pedido já estava <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja não podem aumentar o desconto após a quitação (desconto atual: R$ ' . esc_html( number_format( $desconto_antes_val, 2, ',', '.' ) ) . '). Para conceder desconto adicional em venda já concluída, solicite à Gerência/Admin.</p></div></div>';
-        } elseif ( $total_novo <= 0.005 && ! ( sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && ! sunday_usuario_eh_apenas_estoque( $usuario_atual ) ) ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe pelo menos uma forma de pagamento com valor maior que R$ 0,00. Apenas a Gerência/Admin pode zerar e reabrir um pedido.</p></div></div>';
-        } elseif ( $total_novo > $liquido_previsto + 0.01 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Trava Financeira):</strong> A soma das formas de pagamento informadas (R$ ' . esc_html( number_format( $total_novo, 2, ',', '.' ) ) . ') ultrapassa o valor líquido do pedido (R$ ' . esc_html( number_format( $liquido_previsto, 2, ',', '.' ) ) . '). Verifique se você esqueceu de zerar a forma de pagamento anterior.</p></div></div>';
-        } elseif ( $pedido->get_status() === 'completed' && ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) && $total_novo < $liquido_previsto - 0.01 ) {
-            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro (Segurança Anti-Fraude):</strong> Este pedido já estava <strong>Concluído (100% quitado)</strong>. Usuários do perfil Loja podem alterar apenas as modalidades de pagamento (ex: de Cartão para Pix), sendo obrigatório cobrir o valor total do pedido (R$ ' . esc_html( number_format( $liquido_previsto, 2, ',', '.' ) ) . '). Para reabrir ou estornar vendas já concluídas, solicite à Gerência/Admin.</p></div></div>';
-        } else {
-            // 1. Captura exatamente como estava ANTES para auditoria imutável
-            $resumo_antes   = sunday_obter_texto_resumo_pagamentos( $pedido_id );
-            $desconto_antes = sunday_obter_total_desconto_acerto( $pedido );
-
-            // 1.5. Atualiza Desconto de Venda se foi alterado (sem mexer nas taxas de Frete, Mercadoria da Loja ou Devolução)
-            if ( abs( $novo_desconto - $desconto_antes ) > 0.005 ) {
-                foreach ( $pedido->get_fees() as $fee_id => $fee_obj ) {
-                    $f_val  = (float) $fee_obj->get_total();
-                    $f_name = (string) $fee_obj->get_name();
-                    // Remove apenas taxas negativas de desconto (que NÃO iniciam com 'Devolu')
-                    if ( $f_val < 0 && stripos( $f_name, 'Devolu' ) !== 0 ) {
-                        $pedido->remove_item( $fee_id );
-                    }
-                }
-                if ( $novo_desconto > 0 ) {
-                    $nova_fee_desc = new WC_Order_Item_Fee();
-                    $nova_fee_desc->set_name( 'Desconto de Venda - ' . wp_trim_words( $motivo_ret, 8, '...' ) );
-                    $nova_fee_desc->set_total( (float) -$novo_desconto );
-                    $nova_fee_desc->set_tax_status( 'none' );
-                    $pedido->add_item( $nova_fee_desc );
-                    update_post_meta( $pedido_id, '_motivo_desconto_venda', $motivo_ret );
-                    $pedido->update_meta_data( '_motivo_desconto_venda', $motivo_ret );
-                } else {
-                    delete_post_meta( $pedido_id, '_motivo_desconto_venda' );
-                    $pedido->delete_meta_data( '_motivo_desconto_venda' );
-                }
-                $pedido->calculate_totals( true );
-            }
-
-            // 2. Remove os registros antigos de _transacao_pagamento e grava os corrigidos
-            delete_post_meta( $pedido_id, '_transacao_pagamento' );
-            $pedido->delete_meta_data( '_transacao_pagamento' );
-            foreach ( $novos_pagamentos as $forma => $val ) {
-                if ( $val > 0 ) {
-                    $transacao = array(
-                        'valor'           => floatval( $val ),
-                        'forma_pagamento' => sanitize_text_field( $forma ),
-                        'data_utc'        => current_time( 'mysql', 1 ),
-                        'usuario_id'      => get_current_user_id(),
-                    );
-                    add_post_meta( $pedido_id, '_transacao_pagamento', $transacao, false );
-                    $pedido->add_meta_data( '_transacao_pagamento', $transacao, false );
-                }
-            }
-            if ( $dep_bradesco > 0 ) {
-                $t_brad = array(
-                    'valor'           => floatval( $dep_bradesco ),
-                    'forma_pagamento' => 'Depósito',
-                    'instituicao'     => 'Bradesco',
-                    'data_utc'        => current_time( 'mysql', 1 ),
-                    'usuario_id'      => get_current_user_id(),
-                );
-                add_post_meta( $pedido_id, '_transacao_pagamento', $t_brad, false );
-                $pedido->add_meta_data( '_transacao_pagamento', $t_brad, false );
-            }
-            if ( $dep_itau > 0 ) {
-                $t_itau = array(
-                    'valor'           => floatval( $dep_itau ),
-                    'forma_pagamento' => 'Depósito',
-                    'instituicao'     => 'Itaú',
-                    'data_utc'        => current_time( 'mysql', 1 ),
-                    'usuario_id'      => get_current_user_id(),
-                );
-                add_post_meta( $pedido_id, '_transacao_pagamento', $t_itau, false );
-                $pedido->add_meta_data( '_transacao_pagamento', $t_itau, false );
-            }
-            $valor_troca_ret = (float) ( $novos_pagamentos['Troca de Mercadoria'] ?? 0 );
-            if ( $valor_troca_ret <= 0.005 ) {
-                delete_post_meta( $pedido_id, '_motivo_troca_mercadoria' );
-                $pedido->delete_meta_data( '_motivo_troca_mercadoria' );
-                delete_post_meta( $pedido_id, '_troca_destino' );
-                $pedido->delete_meta_data( '_troca_destino' );
-                delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
-                $pedido->delete_meta_data( '_troca_pendente_estoque' );
-            } else {
-                $dest_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_destino', true );
-                $pend_anterior_ret = (string) get_post_meta( $pedido_id, '_troca_pendente_estoque', true );
-                update_post_meta( $pedido_id, '_motivo_troca_mercadoria', $motivo_troca_ret );
-                $pedido->update_meta_data( '_motivo_troca_mercadoria', $motivo_troca_ret );
-                update_post_meta( $pedido_id, '_troca_destino', $troca_destino_ret );
-                $pedido->update_meta_data( '_troca_destino', $troca_destino_ret );
-                $op_troca_ret = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
-                if ( $troca_destino_ret === 'estoque' ) {
-                    if ( $pend_anterior_ret !== '1' && ( $pend_anterior_ret === '' || $dest_anterior_ret !== 'estoque' ) ) {
-                        update_post_meta( $pedido_id, '_troca_pendente_estoque', '1' );
-                        $pedido->update_meta_data( '_troca_pendente_estoque', '1' );
-                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (ESTOQUE): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Aguardando conferência física no Estoque]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
-                    }
-                } else {
-                    delete_post_meta( $pedido_id, '_troca_pendente_estoque' );
-                    $pedido->delete_meta_data( '_troca_pendente_estoque' );
-                    if ( $dest_anterior_ret !== 'loja' ) {
-                        $pedido->add_order_note( sprintf( '🔄 TROCA DE MERCADORIA NA RETIFICAÇÃO (LOJA): Crédito de R$ %s registrado por %s. Peça/Origem: %s. [Troca pela Loja — Estoque ciente]', number_format( $valor_troca_ret, 2, ',', '.' ), $op_troca_ret, $motivo_troca_ret ) );
-                    }
-                }
-            }
-
-            // 3. Atualiza resumo no HPOS (para Bling e Dashboard) e processa comprovantes anexados
-            sunday_processar_upload_comprovantes( $pedido_id, 'comprovantes_pagamento' );
-            sunday_atualizar_resumo_pagamento_bling( $pedido );
-            $resumo_depois = sunday_obter_texto_resumo_pagamentos( $pedido_id );
-
-            // 4. Grava Nota de Auditoria Imutável ANTES -> DEPOIS + Motivo
-            $op_nome = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
-            $linha_desc_aud = ( abs( $novo_desconto - $desconto_antes ) > 0.005 )
-                ? sprintf( "\n• DESCONTO ANTES: R$ %s -> DEPOIS: R$ %s", number_format( $desconto_antes, 2, ',', '.' ), number_format( $novo_desconto, 2, ',', '.' ) )
-                : '';
-            $nota_auditoria = sprintf(
-                "✏️ AUDITORIA — RETIFICAÇÃO DE PAGAMENTO/DESCONTO por %s:\n• PAGAMENTO ANTES: %s\n• PAGAMENTO DEPOIS: %s%s\n• MOTIVO INFORMADO: %s",
-                $op_nome,
-                $resumo_antes,
-                $resumo_depois,
-                $linha_desc_aud,
-                $motivo_ret
-            );
-            $pedido->add_order_note( $nota_auditoria );
-
-            // 5. Reavalia status (Concluído vs Pedido pronto quando zerado por Admin/Dono vs Pago parcialmente)
-            $total_pedido = (float) $pedido->get_total();
-            $saldo_novo   = $total_pedido - $total_novo;
-            if ( $total_novo <= 0.005 && $saldo_novo > 0.01 ) {
-                delete_post_meta( $pedido_id, '_pedido_lider_acerto' );
-                $pedido->delete_meta_data( '_pedido_lider_acerto' );
-                $pedido->set_status( 'liberado' );
-            } elseif ( $saldo_novo <= 0.01 ) {
-                $pedido->set_status( 'completed' );
-            } else {
-                $pedido->set_status( 'pago-aguardando-r' );
-            }
-            $pedido->save();
-
-            $url_volta = admin_url( 'admin.php?page=financeiro-loja&filtro_st=todos_status&retificado_ok=1&pedido_ret=' . rawurlencode( '#' . $pedido->get_order_number() ) );
-            echo '<div class="wrap"><div class="notice notice-success" style="padding:16px;"><p><strong>✏️ Retificação salva com sucesso!</strong> Redirecionando...</p></div></div>';
-            echo '<script>window.location.href = ' . wp_json_encode( $url_volta ) . ';</script>';
-            return;
-        }
+    sunday_exibir_erro_prg_transient();
+    if ( empty( $GLOBALS['sunday_prg_handled'] ) && isset( $_POST['confirmar_retificacao_pagamento'] ) ) {
+        if ( sunday_executar_handler_prg( function() use ( $usuario_atual, $pedido ) { return sunday_processar_post_retificacao_diaadia( $usuario_atual, $pedido ); } ) ) { return; }
     }
 
     // Pré-carrega os valores atuais para facilitar a correção
