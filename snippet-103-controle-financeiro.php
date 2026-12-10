@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-10 15:42:25
+ * Modificado em: 2026-12-10 15:45:54
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -3530,6 +3530,23 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
             </div>
         </div>
 
+        <!-- MODAL PADRONIZADO DE CONFIRMAÇÃO — 7% DINHEIRO -->
+        <div id="sunday-modal-7pct" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.62); z-index:999999; align-items:center; justify-content:center; backdrop-filter:blur(2px);">
+            <div style="background:#fff; width:92%; max-width:460px; border-radius:12px; box-shadow:0 20px 45px rgba(0,0,0,0.28); overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+                <div style="background:linear-gradient(135deg,#9a3412 0%,#d97706 100%); color:#fff; padding:15px 20px; display:flex; justify-content:space-between; align-items:center;">
+                    <div style="font-size:15px; font-weight:700;">⚠️ Confirmar Desconto 7% em Dinheiro</div>
+                    <button type="button" id="sunday-7pct-close" style="background:none; border:none; color:#fef3c7; font-size:20px; cursor:pointer; line-height:1;">&times;</button>
+                </div>
+                <div style="padding:18px 20px; color:#1e293b; font-size:13.5px; line-height:1.6;">
+                    <p style="margin:0;">Existem valores preenchidos em outras formas de pagamento. Aplicar <strong>7% em Dinheiro</strong> irá zerar os demais campos. Deseja continuar?</p>
+                </div>
+                <div style="padding:12px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" id="sunday-7pct-cancel" class="button button-large">Cancelar</button>
+                    <button type="button" id="sunday-7pct-confirm" class="button button-primary button-large" style="background:#16a34a; border-color:#16a34a; font-weight:700;">✅ Aplicar 7% em Dinheiro</button>
+                </div>
+            </div>
+        </div>
+
         <?php if ( count( $pedido_ids ) === 1 ) : ?>
         <form method="post" id="form-cancelar-total" style="margin-top:20px; background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; padding:16px 20px; border-radius:6px;">
             <?php wp_nonce_field( 'cancelar_pedido_loja_action', 'cancelar_pedido_loja_nonce' ); ?>
@@ -3685,42 +3702,57 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     const desconto7      = Math.round(baseMercadoria * 0.07 * 100) / 100;
                     const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete - vTroca7) * 100) / 100);
 
-                    // Confirma antes de zerar outras formas de pagamento já preenchidas (P2-7)
+                    const aplicar7PctDinheiro = () => {
+                        outrasFormas.forEach(idForma => {
+                            const elFp = document.getElementById(idForma);
+                            if (elFp) {
+                                elFp.value = formatarMoedaDisplay(0);
+                            }
+                        });
+
+                        if (elDesc) {
+                            elDesc.value = formatarMoedaDisplay(desconto7);
+                        }
+                        if (elMotivo) {
+                            elMotivo.value = 'Desconto 7% — Pagamento em Dinheiro';
+                        }
+                        if (elDin) {
+                            elDin.value = formatarMoedaDisplay(valorLiquido);
+                        }
+
+                        [elDesc, elMotivo, elDin].forEach(el => {
+                            if (!el) return;
+                            el.style.borderColor = '#16a34a';
+                            el.style.boxShadow   = '0 0 0 2px rgba(22,163,74,0.25)';
+                            setTimeout(() => { el.style.borderColor = ''; el.style.boxShadow = ''; }, 1400);
+                        });
+
+                        calcularTudo();
+                    };
+
+                    // Confirma via modal padronizado antes de zerar outras formas de pagamento já preenchidas
                     const outrasFormas = ['pagto_credito', 'pagto_debito', 'pagto_pix', 'pagto_boleto', 'pagto_deposito', 'pagto_cheque'];
                     const temOutroValor = outrasFormas.some(idForma => {
                         const elFp = document.getElementById(idForma);
                         return elFp && limparValorMoeda(elFp.value) > 0.009;
                     });
-                    if (temOutroValor && !confirm('Existem valores preenchidos em outras formas de pagamento. Aplicar 7% em Dinheiro irá zerar os demais campos. Deseja continuar?')) {
-                        return;
-                    }
-
-                    // Zera outras formas de pagamento para garantir pagamento exclusivo em Dinheiro
-                    outrasFormas.forEach(idForma => {
-                        const elFp = document.getElementById(idForma);
-                        if (elFp) {
-                            elFp.value = formatarMoedaDisplay(0);
+                    if (temOutroValor) {
+                        const modal7 = document.getElementById('sunday-modal-7pct');
+                        const btnOk7 = document.getElementById('sunday-7pct-confirm');
+                        const btnCancel7 = document.getElementById('sunday-7pct-cancel');
+                        const btnClose7 = document.getElementById('sunday-7pct-close');
+                        if (modal7 && btnOk7) {
+                            const fechar7 = () => { modal7.style.display = 'none'; };
+                            btnOk7.onclick = () => { fechar7(); aplicar7PctDinheiro(); };
+                            if (btnCancel7) btnCancel7.onclick = fechar7;
+                            if (btnClose7) btnClose7.onclick = fechar7;
+                            modal7.onclick = (ev) => { if (ev.target === modal7) fechar7(); };
+                            modal7.style.display = 'flex';
+                            return;
                         }
-                    });
-
-                    if (elDesc) {
-                        elDesc.value = formatarMoedaDisplay(desconto7);
-                    }
-                    if (elMotivo) {
-                        elMotivo.value = 'Desconto 7% — Pagamento em Dinheiro';
-                    }
-                    if (elDin) {
-                        elDin.value = formatarMoedaDisplay(valorLiquido);
                     }
 
-                    [elDesc, elMotivo, elDin].forEach(el => {
-                        if (!el) return;
-                        el.style.borderColor = '#16a34a';
-                        el.style.boxShadow   = '0 0 0 2px rgba(22,163,74,0.25)';
-                        setTimeout(() => { el.style.borderColor = ''; el.style.boxShadow = ''; }, 1400);
-                    });
-
-                    calcularTudo();
+                    aplicar7PctDinheiro();
                 });
             }
 
@@ -4433,6 +4465,23 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 </div>
             </div>
         </div>
+
+        <!-- MODAL PADRONIZADO DE CONFIRMAÇÃO — 7% DINHEIRO (VENDA DIRETA) -->
+        <div id="sunday-modal-vd-7pct" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.62); z-index:999999; align-items:center; justify-content:center; backdrop-filter:blur(2px);">
+            <div style="background:#fff; width:92%; max-width:460px; border-radius:12px; box-shadow:0 20px 45px rgba(0,0,0,0.28); overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+                <div style="background:linear-gradient(135deg,#9a3412 0%,#d97706 100%); color:#fff; padding:15px 20px; display:flex; justify-content:space-between; align-items:center;">
+                    <div style="font-size:15px; font-weight:700;">⚠️ Confirmar Desconto 7% em Dinheiro</div>
+                    <button type="button" id="vd-7pct-close" style="background:none; border:none; color:#fef3c7; font-size:20px; cursor:pointer; line-height:1;">&times;</button>
+                </div>
+                <div style="padding:18px 20px; color:#1e293b; font-size:13.5px; line-height:1.6;">
+                    <p style="margin:0;">Existem valores preenchidos em outras formas de pagamento. Aplicar <strong>7% em Dinheiro</strong> irá zerar os demais campos. Deseja continuar?</p>
+                </div>
+                <div style="padding:12px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" id="vd-7pct-cancel" class="button button-large">Cancelar</button>
+                    <button type="button" id="vd-7pct-confirm" class="button button-primary button-large" style="background:#16a34a; border-color:#16a34a; font-weight:700;">✅ Aplicar 7% em Dinheiro</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -4494,31 +4543,46 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 const baseVd7  = Math.max(0, vMerc - vTroca7);
                 const desc7    = Math.round(baseVd7 * 0.07 * 100) / 100;
                 const liq      = Math.max(0, Math.round((vMerc - vTroca7 - desc7 + vFrete) * 100) / 100);
-                // Confirma antes de zerar outras formas de pagamento já preenchidas na Venda Direta (P2-7)
+                const aplicar7PctVd = () => {
+                    outrasFormasVd.forEach(id => {
+                        const el = document.getElementById(id);
+                        if (el) el.value = fmt(0);
+                    });
+
+                    elDesc.value   = fmt(desc7);
+                    elMotivo.value = 'Desconto 7% — Pagamento em Dinheiro';
+                    elDin.value    = fmt(liq);
+                    [elDesc, elMotivo, elDin].forEach(el => {
+                        el.style.borderColor = '#16a34a';
+                        el.style.boxShadow   = '0 0 0 2px rgba(22,163,74,0.25)';
+                        setTimeout(() => { el.style.borderColor = ''; el.style.boxShadow = ''; }, 1400);
+                    });
+                    recalcular();
+                };
+
+                // Confirma via modal padronizado antes de zerar outras formas de pagamento na Venda Direta
                 const outrasFormasVd = ['vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque'];
                 const temOutroValorVd = outrasFormasVd.some(id => {
                     const el = document.getElementById(id);
                     return el && limpar(el.value) > 0.009;
                 });
-                if (temOutroValorVd && !confirm('Existem valores preenchidos em outras formas de pagamento. Aplicar 7% em Dinheiro irá zerar os demais campos. Deseja continuar?')) {
-                    return;
+                if (temOutroValorVd) {
+                    const modalVd7 = document.getElementById('sunday-modal-vd-7pct');
+                    const btnOkVd7 = document.getElementById('vd-7pct-confirm');
+                    const btnCancelVd7 = document.getElementById('vd-7pct-cancel');
+                    const btnCloseVd7 = document.getElementById('vd-7pct-close');
+                    if (modalVd7 && btnOkVd7) {
+                        const fecharVd7 = () => { modalVd7.style.display = 'none'; };
+                        btnOkVd7.onclick = () => { fecharVd7(); aplicar7PctVd(); };
+                        if (btnCancelVd7) btnCancelVd7.onclick = fecharVd7;
+                        if (btnCloseVd7) btnCloseVd7.onclick = fecharVd7;
+                        modalVd7.onclick = (ev) => { if (ev.target === modalVd7) fecharVd7(); };
+                        modalVd7.style.display = 'flex';
+                        return;
+                    }
                 }
 
-                // Zera as outras formas de pagamento na Venda Direta (P2-1)
-                outrasFormasVd.forEach(id => {
-                    const el = document.getElementById(id);
-                    if (el) el.value = fmt(0);
-                });
-
-                elDesc.value   = fmt(desc7);
-                elMotivo.value = 'Desconto 7% — Pagamento em Dinheiro';
-                elDin.value    = fmt(liq);
-                [elDesc, elMotivo, elDin].forEach(el => {
-                    el.style.borderColor = '#16a34a';
-                    el.style.boxShadow   = '0 0 0 2px rgba(22,163,74,0.25)';
-                    setTimeout(() => { el.style.borderColor = ''; el.style.boxShadow = ''; }, 1400);
-                });
-                recalcular();
+                aplicar7PctVd();
             });
         }
 
