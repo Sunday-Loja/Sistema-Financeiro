@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-10 16:39:49
+ * Modificado em: 2026-12-10 16:43:36
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -1981,7 +1981,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
         </div>
 
         <?php sunday_renderizar_modal_editar_cliente_manual(); ?>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+    <script src="<?php echo esc_url( content_url( 'uploads/sunday-assets/chart.umd.min.js?ver=4.4.3' ) ); ?>"></script>
         <script>
         document.addEventListener('DOMContentLoaded', function() {
             const btnToggle = document.getElementById('btn-toggle-graficos');
