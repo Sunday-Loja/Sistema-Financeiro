@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-11 15:41:17
+ * Modificado em: 2026-12-11 16:26:55
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -337,6 +337,15 @@ function sunday_obter_texto_resumo_pagamentos( $pedido_id ) {
 /**
  * 7. Calcula o total de desconto aplicado no pedido (via fee negativa "Desconto de Venda").
  */
+function sunday_obter_frete_apartado( $pedido_id ) {
+    $val = get_post_meta( $pedido_id, '_frete_apartado_sunday', true );
+    if ( $val === '' || $val === false ) {
+        $ord = wc_get_order( $pedido_id );
+        $val = $ord ? $ord->get_meta( '_frete_apartado_sunday', true ) : 0;
+    }
+    return max( 0.0, (float) $val );
+}
+
 function sunday_obter_valor_mercadoria_loja( $pedido_id ) {
     $val = get_post_meta( $pedido_id, '_valor_mercadoria_loja', true );
     return $val ? (float) $val : 0.0;
@@ -836,6 +845,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         'total_trocas'       => 0.0,
         'total_descontos'       => 0.0,
         'total_mercadoria_loja' => 0.0,
+        'total_frete_apartado'  => 0.0,
         'total_pendente'        => 0.0,
         'qtd_concluidos'     => 0,
         'qtd_pendentes'      => 0,
@@ -1000,6 +1010,18 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
                            WHERE o_flt.status != 'wc-cancelado-loja'";
             $soma_mloja = ! empty( $params_analytics ) ? $wpdb->get_var( $wpdb->prepare( $sql_mloja, $params_analytics ) ) : $wpdb->get_var( $sql_mloja );
             $analytics['total_mercadoria_loja'] = (float) $soma_mloja;
+
+            // 5b. Total de Fretes à Parte (informativos, fora da baixa do pedido) no período
+            $sql_frete_ap  = "SELECT SUM(CAST(COALESCE((
+                                  SELECT pm_fa.meta_value
+                                  FROM {$tabela_meta} pm_fa
+                                  WHERE pm_fa.post_id = o_flt.id AND pm_fa.meta_key = '_frete_apartado_sunday'
+                                  ORDER BY pm_fa.meta_id DESC LIMIT 1
+                              ), 0) AS DECIMAL(12,2)))
+                              FROM {$fonte_orders} o_flt
+                              WHERE o_flt.status != 'wc-cancelado-loja'";
+            $soma_frete_ap = ! empty( $params_analytics ) ? $wpdb->get_var( $wpdb->prepare( $sql_frete_ap, $params_analytics ) ) : $wpdb->get_var( $sql_frete_ap );
+            $analytics['total_frete_apartado'] = (float) $soma_frete_ap;
 
             // Calcula Saldo Pendente considerando apenas pedidos ainda em aberto (liberado / parcial) MENOS o que já foi pago parcialmente neles
             $soma_abertos = 0.0;
@@ -2023,6 +2045,12 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                 <div class="sunday-kpi-sub">Peças da prateleira da loja (fora do Galpão)</div>
             </div>
 
+            <div class="sunday-kpi-card" style="border-left:4px solid #475569;">
+                <div class="sunday-kpi-label">🚚 Fretes à Parte (Fora do Pedido)</div>
+                <div class="sunday-kpi-val" style="color:#334155;">R$ <?php echo number_format( $analytics['total_frete_apartado'], 2, ',', '.' ); ?></div>
+                <div class="sunday-kpi-sub">Registro informativo — não entra no caixa/baixa</div>
+            </div>
+
             <div class="sunday-kpi-card amber">
                 <div class="sunday-kpi-label">🏷️ Descontos Concedidos</div>
                 <div class="sunday-kpi-val" style="color:#b45309;">R$ <?php echo number_format( $analytics['total_descontos'], 2, ',', '.' ); ?></div>
@@ -2251,6 +2279,10 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                                 echo '<br><span style="display:inline-block; margin-top:2px; padding:1px 6px; border-radius:4px; background:#f3e8ff; color:#6d28d9; font-size:10.5px; font-weight:700;">🏪 Venda 100% da Loja</span>';
                             } elseif ( $val_ml_row > 0 ) {
                                 echo '<br><span style="display:inline-block; margin-top:2px; padding:1px 6px; border-radius:4px; background:#f3e8ff; color:#6d28d9; font-size:10.5px; font-weight:700;">🏪 +R$ ' . number_format( $val_ml_row, 2, ',', '.' ) . ' retirado da Loja</span>';
+                            }
+                            $frete_ap_row = sunday_obter_frete_apartado( $p_id );
+                            if ( $frete_ap_row > 0 ) {
+                                echo '<br><span style="display:inline-block; margin-top:2px; padding:1px 6px; border-radius:4px; background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; font-size:10.5px; font-weight:600;">🚚 Frete à parte: R$ ' . number_format( $frete_ap_row, 2, ',', '.' ) . ' (fora da baixa)</span>';
                             }
                             ?>
                         </td>
@@ -2820,7 +2852,7 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                 $desc_mercadoria_loja  = sanitize_text_field( wp_unslash( $_POST['desc_mercadoria_loja'] ?? '' ) );
                 $devolucao_itens       = limpar_valor_moeda_php( $_POST['devolucao_itens'] ?? '0' );
                 $motivo_devolucao      = sanitize_text_field( wp_unslash( $_POST['motivo_devolucao_itens'] ?? '' ) );
-                $houve_ajuste_de_valor = ( $descontos_venda != 0 || $add_frete != 0 || $add_mercadoria_loja != 0 || $devolucao_itens != 0 );
+                $houve_ajuste_de_valor = ( $descontos_venda != 0 || $add_mercadoria_loja != 0 || $devolucao_itens != 0 );
 
                 if ( $descontos_venda > 0 && empty( $motivo_desconto ) ) {
                     echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> Ao aplicar um Desconto, é obrigatório informar o motivo do desconto para auditoria.</p></div></div>';
@@ -2834,12 +2866,12 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                 $pago_antes_validacao = array_sum( array_map( function( $p ) { return isset( $p['valor'] ) ? floatval( $p['valor'] ) : 0.0; }, $pgs_antes_validacao ) );
                 $saldo_antes_valid    = max( 0.0, (float) $pedido->get_total() - $pago_antes_validacao );
 
-                $base_max_abatimento = (float) $pedido->get_total() + $add_mercadoria_loja + $add_frete;
+                $base_max_abatimento = (float) $pedido->get_total() + $add_mercadoria_loja;
                 if ( ( $descontos_venda + $devolucao_itens ) > $base_max_abatimento + 0.01 ) {
                     echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> A soma de Desconto e Devolução não pode ultrapassar o valor total do pedido.</p></div></div>';
                     return;
                 }
-                $max_desconto_comercial = max( 0.0, $saldo_antes_valid + $add_mercadoria_loja + $add_frete - $devolucao_itens );
+                $max_desconto_comercial = max( 0.0, $saldo_antes_valid + $add_mercadoria_loja - $devolucao_itens );
                 if ( $descontos_venda > $max_desconto_comercial + 0.01 ) {
                     echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> O Desconto Comercial (R$ ' . number_format( $descontos_venda, 2, ',', '.' ) . ') não pode ultrapassar o saldo devedor restante (R$ ' . number_format( $max_desconto_comercial, 2, ',', '.' ) . '). Para reduzir um pedido abaixo do sinal já pago, utilize o campo <em>Devolução / Item Cancelado</em>.</p></div></div>';
                     return;
@@ -2882,9 +2914,8 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                     $nome_desc_fee = 'Desconto de Venda' . ( ! empty( $motivo_desconto ) ? ' - ' . $motivo_desconto : '' );
                     $taxas_a_aplicar = array(
                         $nome_desc_fee => -$descontos_venda,
-                        'Frete Adicional'   => $add_frete,
-                        $nome_ml_fee        => $add_mercadoria_loja,
-                        $nome_dev_fee       => -$devolucao_itens,
+                        $nome_ml_fee   => $add_mercadoria_loja,
+                        $nome_dev_fee  => -$devolucao_itens,
                     );
 
                     foreach ( $taxas_a_aplicar as $nome_taxa => $valor_taxa ) {
@@ -2903,9 +2934,7 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                         $pedido->update_meta_data( '_motivo_desconto_venda', $motivo_desconto );
                         $pedido->add_order_note( sprintf( '🏷️ AUDITORIA FINANCEIRA: Desconto de Venda de R$ %s registrado por %s. Motivo: %s.', number_format( $descontos_venda, 2, ',', '.' ), $operador_nome, $motivo_desconto ) );
                     }
-                    if ( $add_frete > 0 ) {
-                        $pedido->add_order_note( sprintf( '🚚 AUDITORIA FINANCEIRA: Frete Adicional de %s registrado por %s.', wc_price( $add_frete ), $operador_nome ) );
-                    }
+
                     if ( $add_mercadoria_loja > 0 ) {
                         $ml_anterior = sunday_obter_valor_mercadoria_loja( $pedido_id );
                         $ml_novo     = $ml_anterior + $add_mercadoria_loja;
@@ -2967,6 +2996,15 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                     ) );
 
                     $pago_antes_acerto = $total_a_pagar_final;
+                }
+
+                                if ( $add_frete > 0 ) {
+                    $operador_frete = $usuario_atual->display_name . ' (' . $usuario_atual->user_login . ')';
+                    $fa_anterior    = sunday_obter_frete_apartado( $pedido_id );
+                    $fa_novo        = round( $fa_anterior + $add_frete, 2 );
+                    update_post_meta( $pedido_id, '_frete_apartado_sunday', $fa_novo );
+                    $pedido->update_meta_data( '_frete_apartado_sunday', $fa_novo );
+                    $pedido->add_order_note( sprintf( '🚚 FRETE À PARTE (não cobrado na baixa do pedido): %s informado por %s.', wc_price( $add_frete ), $operador_frete ) );
                 }
 
                 $saldo_restante_ped  = max( 0.0, round( $total_a_pagar_final - $pago_antes_acerto, 2 ) );
@@ -3295,7 +3333,7 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe um valor maior que R$ 0,00 para a mercadoria retirada da loja.</p></div></div>';
         } elseif ( $desconto_val > 0 && empty( $motivo_desc_vd ) ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao aplicar um Desconto na Venda Direta, é obrigatório informar o motivo do desconto para auditoria.</p></div></div>';
-        } elseif ( $desconto_val > $valor_mercadoria + $frete_val + 0.01 ) {
+        } elseif ( $desconto_val > $valor_mercadoria + 0.01 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> O Desconto não pode ser maior que o valor da mercadoria.</p></div></div>';
         } else {
             $valor_troca_vd   = limpar_valor_moeda_php( $_POST['pagto_troca'] ?? '0' );
@@ -3330,7 +3368,7 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
                 $fee_merc->set_tax_status( 'none' );
                 $order->add_item( $fee_merc );
 
-                $desconto_val = min( $desconto_val, round( $valor_mercadoria + $frete_val, 2 ) );
+                $desconto_val = min( $desconto_val, round( $valor_mercadoria, 2 ) );
                 if ( $desconto_val > 0 ) {
                     $fee_desc = new WC_Order_Item_Fee();
                     $fee_desc->set_name( 'Desconto de Venda' . ( ! empty( $motivo_desc_vd ) ? ' - ' . $motivo_desc_vd : '' ) );
@@ -3339,11 +3377,8 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
                     $order->add_item( $fee_desc );
                 }
                 if ( $frete_val > 0 ) {
-                    $fee_frete = new WC_Order_Item_Fee();
-                    $fee_frete->set_name( 'Frete Adicional' );
-                    $fee_frete->set_total( (float) $frete_val );
-                    $fee_frete->set_tax_status( 'none' );
-                    $order->add_item( $fee_frete );
+                    $order->update_meta_data( '_frete_apartado_sunday', round( $frete_val, 2 ) );
+                    $order->add_order_note( sprintf( '🚚 FRETE À PARTE (não cobrado na baixa da Venda Direta): %s informado por %s.', wc_price( $frete_val ), $usuario_atual->display_name ) );
                 }
 
                 $order->calculate_totals( true );
@@ -3355,6 +3390,7 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
                 $vend_final = $vendedor_nome ?: $usuario_atual->display_name;
                 $est_final  = 'PRÓPRIA LOJA (' . $area_escolhida . ')';
                 update_post_meta( $oid, '_area_pedido', $area_escolhida );
+                if ( $frete_val > 0 ) { update_post_meta( $oid, '_frete_apartado_sunday', round( $frete_val, 2 ) ); }
                 update_post_meta( $oid, '_cliente_manual', $cli_final );
                 update_post_meta( $oid, '_vendedor_pedido', $vend_final );
                 update_post_meta( $oid, '_estoque_pedido', $est_final );
@@ -3863,8 +3899,11 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                             <td><input type="text" name="motivo_desconto_venda" id="motivo_desconto_venda" value="" placeholder="Obrigatório se houver desconto (Ex: Pgto à vista / Aprovado gerência)" style="width:100%;"></td>
                         </tr>
                         <tr>
-                            <th scope="row"><label for="add_frete">(+) Frete Adicional</label></th>
-                            <td><input type="text" name="add_frete" id="add_frete" value="0" step="0.01" class="calc-input"></td>
+                            <th scope="row"><label for="add_frete">🚚 Frete à Parte (Fora do Pedido)</label></th>
+                            <td>
+                                <input type="text" name="add_frete" id="add_frete" value="0" step="0.01" class="calc-input">
+                                <p class="description">Apenas informativo para as lojas e gerência — <strong>não soma</strong> no total nem na baixa do pedido.</p>
+                            </td>
                         </tr>
                         <tr>
                             <th scope="row"><label for="add_mercadoria_loja" style="color:#6d28d9;">🏪 (+) Mercadoria da Loja</label></th>
@@ -4199,9 +4238,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                 if (document.getElementById('descontos_venda')) {
                     totalAjustes -= limparValorMoeda(document.getElementById('descontos_venda').value);
                 }
-                if (document.getElementById('add_frete')) {
-                    totalAjustes += limparValorMoeda(document.getElementById('add_frete').value);
-                }
+// Frete à parte não entra no cálculo da baixa do pedido
                 if (document.getElementById('add_mercadoria_loja')) {
                     totalAjustes += limparValorMoeda(document.getElementById('add_mercadoria_loja').value);
                 }
@@ -4276,7 +4313,7 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
                     // Base de mercadoria (não aplica desconto sobre frete nem sobre o crédito de troca)
                     const baseMercadoria = Math.max(0, saldoDevedorBase - freteExistenteBase + vMLoja - vDev - vTroca7);
                     const desconto7      = Math.round(baseMercadoria * 0.07 * 100) / 100;
-                    const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 + vFrete - vTroca7) * 100) / 100);
+                    const valorLiquido   = Math.max(0, Math.round((saldoDevedorBase + vMLoja - vDev - desconto7 - vTroca7) * 100) / 100);
 
                     const aplicar7PctDinheiro = () => {
                         outrasFormas.forEach(idForma => {
@@ -4787,8 +4824,11 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                             <td><input type="text" name="motivo_desconto_direta" id="motivo_desconto_direta" value="" placeholder="Obrigatório se houver desconto (Ex: Pgto à vista / Aprovado gerência)" style="width:100%;"></td>
                         </tr>
                         <tr>
-                            <th><label for="frete_direta">(+) Frete (R$)</label></th>
-                            <td><input type="text" name="frete_direta" id="frete_direta" value="0" class="vd-calc"></td>
+                            <th><label for="frete_direta">🚚 Frete à Parte (Fora do Pedido)</label></th>
+                            <td>
+                                <input type="text" name="frete_direta" id="frete_direta" value="0" class="vd-calc">
+                                <p class="description">Apenas informativo — não soma na cobrança nem no caixa.</p>
+                            </td>
                         </tr>
                     </table>
                 </div>
@@ -4937,7 +4977,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
             const merc = limpar(document.getElementById('valor_mercadoria_direta').value);
             const desc = limpar(document.getElementById('desconto_direta').value);
             const fret = limpar(document.getElementById('frete_direta').value);
-            const total = Math.max(0, merc - desc + fret);
+            const total = Math.max(0, merc - desc);
             const pago = ['vd_dinheiro','vd_credito','vd_debito','vd_pix','vd_boleto','vd_deposito','vd_cheque','vd_troca']
                 .reduce((acc, id) => acc + limpar(document.getElementById(id).value), 0);
             const saldo = pago - total;
@@ -4977,7 +5017,7 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                 const vTroca7  = elTrVd7 ? limpar(elTrVd7.value) : 0;
                 const baseVd7  = Math.max(0, vMerc - vTroca7);
                 const desc7    = Math.round(baseVd7 * 0.07 * 100) / 100;
-                const liq      = Math.max(0, Math.round((vMerc - vTroca7 - desc7 + vFrete) * 100) / 100);
+                const liq      = Math.max(0, Math.round((vMerc - vTroca7 - desc7) * 100) / 100);
                 const aplicar7PctVd = () => {
                     outrasFormasVd.forEach(id => {
                         const el = document.getElementById(id);
