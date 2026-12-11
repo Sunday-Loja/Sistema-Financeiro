@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-10 16:43:36
+ * Modificado em: 2026-12-11 15:22:20
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -604,6 +604,10 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     $area_restrita = sunday_obter_area_restrita_usuario( $usuario_atual );
 
     $periodo     = $args['periodo'] ?? ( isset( $_GET['periodo'] ) ? sanitize_text_field( wp_unslash( $_GET['periodo'] ) ) : '7d' );
+    $tipo_data   = $args['tipo_data'] ?? ( isset( $_GET['tipo_data'] ) ? sanitize_key( wp_unslash( $_GET['tipo_data'] ) ) : 'criacao' );
+    if ( ! in_array( $tipo_data, array( 'criacao', 'fechamento', 'estoque' ), true ) ) {
+        $tipo_data = 'criacao';
+    }
     $data_inicio = $args['data_inicio'] ?? ( isset( $_GET['data_inicio'] ) ? sanitize_text_field( wp_unslash( $_GET['data_inicio'] ) ) : '' );
     $data_fim    = $args['data_fim'] ?? ( isset( $_GET['data_fim'] ) ? sanitize_text_field( wp_unslash( $_GET['data_fim'] ) ) : '' );
     $busca       = $args['busca'] ?? ( isset( $_GET['busca_pedido'] ) ? sanitize_text_field( wp_unslash( $_GET['busca_pedido'] ) ) : '' );
@@ -666,13 +670,41 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         $where_sql .= " AND o.status IN ('wc-liberado', 'wc-pago-aguardando-r', 'wc-completed', 'wc-cancelado-loja') ";
     }
 
-    if ( ! empty( $data_inicio ) ) {
-        $where_sql .= " AND o.date_created_gmt >= %s ";
-        $params[]   = get_gmt_from_date( $data_inicio . ' 00:00:00' );
-    }
-    if ( ! empty( $data_fim ) ) {
-        $where_sql .= " AND o.date_created_gmt <= %s ";
-        $params[]   = get_gmt_from_date( $data_fim . ' 23:59:59' );
+    $col_data_chart = "o.date_created_gmt";
+    if ( $tipo_data === 'fechamento' ) {
+        $tabela_op = "{$wpdb->prefix}wc_orders_operational_data";
+        $join_sql .= " LEFT JOIN {$tabela_op} op_dt ON (o.id = op_dt.order_id) ";
+        $where_sql .= " AND op_dt.date_completed_gmt IS NOT NULL ";
+        if ( ! empty( $data_inicio ) ) {
+            $where_sql .= " AND op_dt.date_completed_gmt >= %s ";
+            $params[]   = get_gmt_from_date( $data_inicio . ' 00:00:00' );
+        }
+        if ( ! empty( $data_fim ) ) {
+            $where_sql .= " AND op_dt.date_completed_gmt <= %s ";
+            $params[]   = get_gmt_from_date( $data_fim . ' 23:59:59' );
+        }
+        $col_data_chart = "op_dt.date_completed_gmt";
+    } elseif ( $tipo_data === 'estoque' ) {
+        $join_sql .= " LEFT JOIN {$tabela_meta} pm_sep_dt ON (o.id = pm_sep_dt.post_id AND pm_sep_dt.meta_key = '_data_separacao') ";
+        $where_sql .= " AND pm_sep_dt.meta_value IS NOT NULL AND pm_sep_dt.meta_value != '' ";
+        if ( ! empty( $data_inicio ) ) {
+            $where_sql .= " AND pm_sep_dt.meta_value >= %s ";
+            $params[]   = $data_inicio . ' 00:00:00';
+        }
+        if ( ! empty( $data_fim ) ) {
+            $where_sql .= " AND pm_sep_dt.meta_value <= %s ";
+            $params[]   = $data_fim . ' 23:59:59';
+        }
+        $col_data_chart = "COALESCE(DATE_ADD(STR_TO_DATE(pm_sep_dt.meta_value, '%Y-%m-%d %H:%i:%s'), INTERVAL 3 HOUR), o.date_created_gmt)";
+    } else {
+        if ( ! empty( $data_inicio ) ) {
+            $where_sql .= " AND o.date_created_gmt >= %s ";
+            $params[]   = get_gmt_from_date( $data_inicio . ' 00:00:00' );
+        }
+        if ( ! empty( $data_fim ) ) {
+            $where_sql .= " AND o.date_created_gmt <= %s ";
+            $params[]   = get_gmt_from_date( $data_fim . ' 23:59:59' );
+        }
     }
 
     $ids_l3_sql = implode( ',', array_map( 'intval', function_exists( 'sunday_obter_ids_l3' ) ? sunday_obter_ids_l3() : array( 6, 3572 ) ) );
@@ -787,7 +819,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
     if ( ! empty( $args['incluir_analytics'] ) ) {
         // Materializa pedidos únicos filtrados 1 única vez em TEMPORARY TABLE na sessão MySQL (P1-2),
         // evitando reexecutar JOINs pesados em iot_postmeta 6 vezes no bloco de analytics.
-        $sub_orders_flt = "SELECT DISTINCT o.id, o.status, o.total_amount, o.date_created_gmt, o.customer_id
+        $sub_orders_flt = "SELECT DISTINCT o.id, o.status, o.total_amount, {$col_data_chart} AS date_created_gmt, o.customer_id
                            FROM {$tabela_orders} o {$join_sql} {$where_sql}";
 
         $tmp_tbl   = 'tmp_sunday_flt_' . wp_rand( 100000, 999999 );
@@ -950,6 +982,7 @@ function sunday_consultar_pedidos_financeiro_filtrados( $args = array() ) {
         'total_paginas'   => $total_paginas,
         'paged'           => $paged,
         'periodo'         => $periodo,
+        'tipo_data'       => $tipo_data,
         'data_inicio'     => $data_inicio,
         'data_fim'        => $data_fim,
         'busca'           => $busca,
@@ -1647,6 +1680,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
     $total_paginas   = $resultado['total_paginas'];
     $paged           = $resultado['paged'];
     $periodo         = $resultado['periodo'];
+    $tipo_data       = $resultado['tipo_data'] ?? 'criacao';
     $data_inicio     = $resultado['data_inicio'];
     $data_fim        = $resultado['data_fim'];
     $busca           = $resultado['busca'];
@@ -1818,6 +1852,15 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                         </div>
 
                         <div>
+                            <label for="tipo_data" style="font-weight:600; font-size:12px;">🗓️ Filtrar Data Por:</label><br>
+                            <select name="tipo_data" id="tipo_data">
+                                <option value="criacao" <?php selected( $tipo_data, 'criacao' ); ?>>📅 Criação do Pedido</option>
+                                <option value="fechamento" <?php selected( $tipo_data, 'fechamento' ); ?>>💰 Fechamento Financeiro (Lojas)</option>
+                                <option value="estoque" <?php selected( $tipo_data, 'estoque' ); ?>>📦 Liberação do Estoque (Prontos)</option>
+                            </select>
+                        </div>
+
+                        <div>
                             <label for="data_inicio" style="font-weight:600; font-size:12px;">De (Data Inicial):</label><br>
                             <input type="date" name="data_inicio" id="data_inicio" value="<?php echo esc_attr( $data_inicio ); ?>" onchange="document.getElementById('input_periodo').value='custom';">
                         </div>
@@ -1828,13 +1871,13 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                         </div>
 
                         <div>
-                            <label for="filtro_st" style="font-weight:600; font-size:12px;">Momento / Situação:</label><br>
+                            <label for="filtro_st" style="font-weight:600; font-size:12px;">Momento / Situação (Estoque vs Lojas):</label><br>
                             <select name="filtro_st" id="filtro_st">
-                                <option value="todos_status" <?php selected( $filtro_st, 'todos_status' ); ?>>📋 Todos (Pendentes + Concluídos + Cancelados)</option>
-                                <option value="pendentes" <?php selected( $filtro_st, 'pendentes' ); ?>>⏳ Apenas Antes do Acerto (Pendentes)</option>
-                                <option value="liberado" <?php selected( $filtro_st, 'liberado' ); ?>>🔵 Apenas Pedido pronto (100% aberto)</option>
-                                <option value="parcial" <?php selected( $filtro_st, 'parcial' ); ?>>🟡 Apenas Pago parcialmente</option>
-                                <option value="concluido" <?php selected( $filtro_st, 'concluido' ); ?>>🟢 Apenas Depois do Acerto (Já Concluídos)</option>
+                                <option value="todos_status" <?php selected( $filtro_st, 'todos_status' ); ?>>📋 Todos (Prontos Estoque + Concluídos Lojas + Cancelados)</option>
+                                <option value="pendentes" <?php selected( $filtro_st, 'pendentes' ); ?>>📦⏳ Pendentes c/ Cliente (Prontos Estoque + Parciais)</option>
+                                <option value="liberado" <?php selected( $filtro_st, 'liberado' ); ?>>📦 Pedido Pronto — Fechado pelo Estoque (Aberto p/ Loja)</option>
+                                <option value="parcial" <?php selected( $filtro_st, 'parcial' ); ?>>🟡 Pago Parcialmente na Loja (Falta restante)</option>
+                                <option value="concluido" <?php selected( $filtro_st, 'concluido' ); ?>>✅ Concluído Financeiramente — Fechado pelas Lojas (100% Pago)</option>
                                 <option value="com_devolucao" <?php selected( $filtro_st, 'com_devolucao' ); ?>>↩️ Com Devolução p/ Conferir Estoque</option>
                                 <option value="cancelado_loja" <?php selected( $filtro_st, 'cancelado_loja' ); ?>>❌ Cancelados pela Loja</option>
                             </select>
@@ -1917,7 +1960,7 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
             <div class="sunday-kpi-card blue">
                 <div class="sunday-kpi-label">📦 Total em Pedidos (Período)</div>
                 <div class="sunday-kpi-val">R$ <?php echo number_format( $analytics['total_valor'], 2, ',', '.' ); ?></div>
-                <div class="sunday-kpi-sub"><strong><?php echo number_format_i18n( $analytics['qtd_concluidos'] + $analytics['qtd_pendentes'] ); ?></strong> pedido(s) ativo(s) no filtro</div>
+                <div class="sunday-kpi-sub"><strong><?php echo number_format_i18n( $analytics['qtd_concluidos'] ); ?></strong> concluído(s) Loja · <strong><?php echo number_format_i18n( $analytics['qtd_pendentes'] ); ?></strong> pronto(s)/pendente(s)</div>
             </div>
 
             <div class="sunday-kpi-card green">
@@ -2116,23 +2159,26 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                     }
 
                     if ( $is_cancelado ) {
-                        $status_nome  = 'Cancelado Loja';
+                        $status_nome  = '❌ Cancelado (Loja)';
                         $status_class = 'cancelado';
                     } elseif ( $is_concluido ) {
-                        $status_nome  = 'Concluído';
+                        $status_nome  = '✅ Concluído (Loja)';
                         $status_class = 'concluido';
                     } elseif ( $is_parcial ) {
-                        $status_nome  = 'Pago parcialmente';
+                        $status_nome  = '🟡 Pago Parcial (Loja)';
                         $status_class = 'parcial';
                     } else {
-                        $status_nome  = 'Pedido pronto';
+                        $status_nome  = '📦 Pronto (Estoque)';
                         $status_class = 'pronto';
                     }
 
-                    $cliente_manual = get_post_meta( $p_id, '_cliente_manual', true );
-                    $data_criacao   = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
-                    $url_acerto_ind = admin_url( 'admin.php?page=financeiro-loja-acerto&pedido_ids=' . $p_id );
-                    $resumo_pg      = sunday_obter_texto_resumo_pagamentos( $p_id );
+                    $cliente_manual  = get_post_meta( $p_id, '_cliente_manual', true );
+                    $data_criacao    = $pedido->get_date_created() ? $pedido->get_date_created()->format( 'd/m/Y H:i' ) : '';
+                    $data_sep_raw    = get_post_meta( $p_id, '_data_separacao', true );
+                    $data_sep_fmt    = ( ! empty( $data_sep_raw ) && strtotime( $data_sep_raw ) ) ? date_i18n( 'd/m H:i', strtotime( $data_sep_raw ) ) : '';
+                    $data_loja_fmt   = ( $is_concluido && $pedido->get_date_completed() ) ? $pedido->get_date_completed()->format( 'd/m H:i' ) : '';
+                    $url_acerto_ind  = admin_url( 'admin.php?page=financeiro-loja-acerto&pedido_ids=' . $p_id );
+                    $resumo_pg       = sunday_obter_texto_resumo_pagamentos( $p_id );
                 ?>
                     <tr>
                         <th class="check-column">
@@ -2143,6 +2189,12 @@ function renderizar_pagina_listagem_financeiro_diaadia() {
                         <td>
                             <strong><a href="<?php echo esc_url( $pedido->get_edit_order_url() ); ?>">#<?php echo esc_html( $pedido->get_order_number() ); ?></a></strong><br>
                             <span style="color:#64748b; font-size:11.5px;"><?php echo esc_html( $data_criacao ); ?></span>
+                            <?php if ( $data_sep_fmt !== '' ) : ?>
+                                <br><span style="color:#0369a1; font-size:10.5px;">📦 Estoque: <?php echo esc_html( $data_sep_fmt ); ?></span>
+                            <?php endif; ?>
+                            <?php if ( $data_loja_fmt !== '' ) : ?>
+                                <br><span style="color:#15803d; font-size:10.5px; font-weight:600;">✅ Loja: <?php echo esc_html( $data_loja_fmt ); ?></span>
+                            <?php endif; ?>
                         </td>
                         <td>
                             <strong><?php echo esc_html( $cliente_manual ?: $pedido->get_formatted_billing_full_name() ); ?></strong>
