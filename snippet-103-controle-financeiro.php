@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-11 15:23:27
+ * Modificado em: 2026-12-11 15:41:17
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -219,7 +219,41 @@ function sunday_pedido_no_mes_atual( $pedido ) {
 /**
  * 4. Registra cada parcela de pagamento no pedido (Postmeta + HPOS Meta + Resumo para o Bling).
  */
-function registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor, $forma_pagamento, $instituicao = '', $representante = '' ) {
+function sunday_resolver_data_fechamento_post( $usuario_atual ) {
+    $hoje_local = current_time( 'Y-m-d' );
+    $raw        = isset( $_POST['data_fechamento'] ) ? sanitize_text_field( wp_unslash( $_POST['data_fechamento'] ) ) : $hoje_local;
+    if ( $raw === '' ) {
+        $raw = $hoje_local;
+    }
+    if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $raw ) ) {
+        return new WP_Error( 'data_invalida', 'Data do fechamento inválida. Utilize o formato AAAA-MM-DD.' );
+    }
+    $ts_check = strtotime( $raw . ' 12:00:00' );
+    if ( ! $ts_check || gmdate( 'Y-m-d', $ts_check ) !== $raw ) {
+        return new WP_Error( 'data_invalida', 'Data do fechamento inválida.' );
+    }
+    if ( $raw > $hoje_local ) {
+        return new WP_Error( 'data_futura', 'A Data do Fechamento / Recebimento não pode ser futura (máximo: hoje, ' . date_i18n( 'd/m/Y', strtotime( $hoje_local ) ) . ').' );
+    }
+    if ( ! sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) ) {
+        $inicio_mes = gmdate( 'Y-m-01', strtotime( $hoje_local ) );
+        if ( $raw < $inicio_mes ) {
+            return new WP_Error( 'mes_fechado', 'Lojas podem informar datas de fechamento apenas dentro do mês atual (a partir de ' . date_i18n( 'd/m/Y', strtotime( $inicio_mes ) ) . '). Para datas de meses anteriores, solicite à Gerência/Admin.' );
+        }
+    }
+    $eh_retroativa = ( $raw !== $hoje_local );
+    $hora_local    = current_time( 'H:i:s' );
+    $local_dt      = $raw . ' ' . $hora_local;
+    $utc_dt        = get_gmt_from_date( $local_dt );
+    return array(
+        'data_ymd'   => $raw,
+        'local_dt'   => $local_dt,
+        'utc_dt'     => $utc_dt,
+        'retroativa' => $eh_retroativa,
+    );
+}
+
+function registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor, $forma_pagamento, $instituicao = '', $representante = '', $data_utc_override = null ) {
     if ( ! $pedido_id || ! is_numeric( $valor ) || $valor <= 0 || empty( $forma_pagamento ) ) {
         return false;
     }
@@ -228,10 +262,14 @@ function registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor, $forma_pag
         return false;
     }
 
+    $data_utc = ( is_string( $data_utc_override ) && preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $data_utc_override ) )
+        ? $data_utc_override
+        : current_time( 'mysql', 1 );
+
     $transacao = array(
         'valor'           => floatval( $valor ),
         'forma_pagamento' => sanitize_text_field( $forma_pagamento ),
-        'data_utc'        => current_time( 'mysql', 1 ),
+        'data_utc'        => $data_utc,
         'usuario_id'      => get_current_user_id(),
     );
     if ( ! empty( $instituicao ) ) {
@@ -2755,6 +2793,11 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
             echo '<div class="notice notice-error is-dismissible"><p>Erro: Nenhum pedido selecionado.</p></div>';
             return;
         }
+        $info_data_fech = sunday_resolver_data_fechamento_post( $usuario_atual );
+        if ( is_wp_error( $info_data_fech ) ) {
+            echo '<div class="wrap"><div class="notice notice-error is-dismissible"><p><strong>Erro:</strong> ' . esc_html( $info_data_fech->get_error_message() ) . '</p></div></div>';
+            return;
+        }
         foreach ( $pedido_ids as $pid_check ) {
             $p_check = wc_get_order( $pid_check );
             if ( ! $p_check || ! verificar_permissao_visualizacao_pedido_diaadia( $p_check, $usuario_atual ) ) {
@@ -2938,7 +2981,7 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                             $excesso      = max( 0.0, round( $valor - $valor_gravar, 2 ) );
                             $troco_individual = round( $troco_individual + $excesso, 2 );
                             if ( $valor_gravar > 0 ) {
-                                registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor_gravar, $forma, $instituicao );
+                                registrar_pagamento_para_pedido_diaadia( $pedido_id, $valor_gravar, $forma, $instituicao, '', $info_data_fech['utc_dt'] );
                                 if ( $forma === 'Troca de Mercadoria' ) {
                                     $troca_alocada_ind = round( $troca_alocada_ind + $valor_gravar, 2 );
                                 }
@@ -2977,6 +3020,10 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
 
                 if ( $saldo_devedor_final <= 0.01 ) {
                     $pedido->set_status( 'completed', 'Pagamento concluído via painel financeiro.' );
+                    $pedido->set_date_completed( $info_data_fech['local_dt'] );
+                    if ( ! empty( $info_data_fech['retroativa'] ) ) {
+                        $pedido->add_order_note( sprintf( '📅 Data do fechamento / recebimento informada pelo caixa: %s (lançado em %s).', date_i18n( 'd/m/Y', strtotime( $info_data_fech['data_ymd'] ) ), current_time( 'd/m/Y H:i' ) ) );
+                    }
                     if ( $troco_individual > 0.01 ) {
                         $pedido->add_order_note( 'Transação com troco de R$ ' . number_format( $troco_individual, 2, ',', '.' ) . ' devolvido ao cliente (não somado ao faturamento).' );
                     }
@@ -3137,7 +3184,9 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
                             $pid_lote,
                             $alocar,
                             $fila_pagamentos[ $idx_fila ]['forma'],
-                            $fila_pagamentos[ $idx_fila ]['inst']
+                            $fila_pagamentos[ $idx_fila ]['inst'],
+                            '',
+                            $info_data_fech['utc_dt']
                         );
                         if ( $fila_pagamentos[ $idx_fila ]['forma'] === 'Troca de Mercadoria' ) {
                             $troca_alocada_ped = round( $troca_alocada_ped + $alocar, 2 );
@@ -3196,6 +3245,10 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
 
                 if ( $saldo_ped <= 0.01 ) {
                     $pedido_lote->set_status( 'completed', 'Pagamento concluído via acerto em lote.' );
+                    $pedido_lote->set_date_completed( $info_data_fech['local_dt'] );
+                    if ( ! empty( $info_data_fech['retroativa'] ) ) {
+                        $pedido_lote->add_order_note( sprintf( '📅 Data do fechamento em lote informada pelo caixa: %s (lançado em %s).', date_i18n( 'd/m/Y', strtotime( $info_data_fech['data_ymd'] ) ), current_time( 'd/m/Y H:i' ) ) );
+                    }
                 } elseif ( $alocado_agora > 0 || $ja_pago_antes > 0 ) {
                     $pedido_lote->set_status( 'pago-aguardando-r', 'Pagamento parcial recebido via acerto em lote. Novo saldo: R$ ' . number_format( $saldo_ped, 2, ',', '.' ) );
                 }
@@ -3235,7 +3288,10 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
         $motivo_desc_vd   = sanitize_text_field( wp_unslash( $_POST['motivo_desconto_direta'] ?? '' ) );
         $frete_val        = limpar_valor_moeda_php( $_POST['frete_direta'] ?? '0' );
 
-        if ( $valor_mercadoria <= 0 ) {
+        $info_data_vd = sunday_resolver_data_fechamento_post( $usuario_atual );
+        if ( is_wp_error( $info_data_vd ) ) {
+            echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> ' . esc_html( $info_data_vd->get_error_message() ) . '</p></div></div>';
+        } elseif ( $valor_mercadoria <= 0 ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Informe um valor maior que R$ 0,00 para a mercadoria retirada da loja.</p></div></div>';
         } elseif ( $desconto_val > 0 && empty( $motivo_desc_vd ) ) {
             echo '<div class="wrap"><div class="notice notice-error"><p><strong>Erro:</strong> Ao aplicar um Desconto na Venda Direta, é obrigatório informar o motivo do desconto para auditoria.</p></div></div>';
@@ -3332,7 +3388,7 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
                         $excesso_vd = max( 0.0, round( $val - $val_gravar, 2 ) );
                         $troco_vd   = round( $troco_vd + $excesso_vd, 2 );
                         if ( $val_gravar > 0 ) {
-                            registrar_pagamento_para_pedido_diaadia( $oid, $val_gravar, $forma, $inst );
+                            registrar_pagamento_para_pedido_diaadia( $oid, $val_gravar, $forma, $inst, '', $info_data_vd['utc_dt'] );
                             if ( $forma === 'Troca de Mercadoria' ) {
                                 $troca_alocada_vd = round( $troca_alocada_vd + $val_gravar, 2 );
                             }
@@ -3365,12 +3421,17 @@ function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
 
                 if ( $total_final <= 0.009 ) {
                     $order->set_status( 'completed', 'Venda direta da loja concluída com 100% de desconto (sem saldo a receber).' );
+                    $order->set_date_completed( $info_data_vd['local_dt'] );
                 } elseif ( $total_pago <= 0 ) {
                     $order->set_status( 'liberado', 'Venda direta da loja registrada aguardando pagamento.' );
                 } elseif ( $saldo_final <= 0.01 ) {
                     $order->set_status( 'completed', 'Venda direta da loja quitada 100% no balcão.' );
+                    $order->set_date_completed( $info_data_vd['local_dt'] );
                 } else {
                     $order->set_status( 'pago-aguardando-r', 'Venda direta da loja com pagamento parcial. Saldo: ' . wc_price( $saldo_final ) );
+                }
+                if ( ! empty( $info_data_vd['retroativa'] ) ) {
+                    $order->add_order_note( sprintf( '📅 Data do fechamento da Venda Direta informada pelo caixa: %s (lançado em %s).', date_i18n( 'd/m/Y', strtotime( $info_data_vd['data_ymd'] ) ), current_time( 'd/m/Y H:i' ) ) );
                 }
 
                 $order->save();
@@ -3751,6 +3812,21 @@ function renderizar_pagina_acerto_financeiro_diaadia() {
         <form method="post" id="form-acerto" enctype="multipart/form-data" style="margin-top: 2em; background:#fff; padding:20px; border:1px solid #ccd0d4; border-radius:6px;">
             <input type="hidden" name="pedido_ids" value="<?php echo esc_attr( $pedido_ids_string ); ?>">
             <?php wp_nonce_field( 'acerto_financeiro_action', 'acerto_financeiro_nonce' ); ?>
+            <?php
+            $hoje_fech_ui   = current_time( 'Y-m-d' );
+            $min_fech_ui    = sunday_usuario_tem_visao_global_financeiro( $usuario_atual ) ? '' : gmdate( 'Y-m-01', strtotime( $hoje_fech_ui ) );
+            ?>
+            <div style="margin-bottom:14px; padding:12px 16px; background:#f0f9ff; border:1px solid #bae6fd; border-left:4px solid #0284c7; border-radius:6px; display:flex; flex-wrap:wrap; align-items:center; gap:14px;">
+                <div>
+                    <label for="data_fechamento" style="font-weight:700; color:#0c4a6e;">📅 Data do Fechamento / Recebimento:</label>
+                    <input type="date" name="data_fechamento" id="data_fechamento"
+                        value="<?php echo esc_attr( $hoje_fech_ui ); ?>"
+                        max="<?php echo esc_attr( $hoje_fech_ui ); ?>"
+                        <?php if ( $min_fech_ui !== '' ) : ?>min="<?php echo esc_attr( $min_fech_ui ); ?>"<?php endif; ?>
+                        required style="margin-left:8px; font-weight:600;">
+                </div>
+                <span style="font-size:12px; color:#0369a1;">Já vem preenchida com hoje. Altere apenas se o pagamento/fechamento na loja ocorreu em outro dia.</span>
+            </div>
             <?php
             $lote_cliente_info = sunday_verificar_mesmo_cliente_lote( $pedidos_obj );
             if ( count( $pedido_ids ) > 1 ) :
@@ -4651,6 +4727,21 @@ function renderizar_pagina_venda_direta_loja_diaadia() {
                         <tr>
                             <th><label for="vendedor_nome">Vendedor(a)</label></th>
                             <td><input type="text" name="vendedor_nome" id="vendedor_nome" value="<?php echo esc_attr( $usuario_atual->display_name ); ?>" style="width:100%;"></td>
+                        </tr>
+                        <?php
+                        $hoje_vd_ui = current_time( 'Y-m-d' );
+                        $min_vd_ui  = $visao_global ? '' : gmdate( 'Y-m-01', strtotime( $hoje_vd_ui ) );
+                        ?>
+                        <tr>
+                            <th><label for="vd_data_fechamento">📅 Data do Fechamento</label></th>
+                            <td>
+                                <input type="date" name="data_fechamento" id="vd_data_fechamento"
+                                    value="<?php echo esc_attr( $hoje_vd_ui ); ?>"
+                                    max="<?php echo esc_attr( $hoje_vd_ui ); ?>"
+                                    <?php if ( $min_vd_ui !== '' ) : ?>min="<?php echo esc_attr( $min_vd_ui ); ?>"<?php endif; ?>
+                                    required>
+                                <p class="description">Já vem com hoje; altere se a venda foi fechada em outro dia.</p>
+                            </td>
                         </tr>
                         <tr>
                             <th><label for="area_venda">Loja de Origem</label></th>
