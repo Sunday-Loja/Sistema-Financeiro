@@ -4,7 +4,7 @@
  * Titulo: Controle financeiro
  * Status: Ativo
  * Escopo: global
- * Modificado em: 2026-12-11 16:26:55
+ * Modificado em: 2026-12-11 16:43:13
  *
  * Descricao:
  * <p><b>Descrição Funcional:</b> Este é um sistema completo de gestão de contas a receber integrado ao painel do WordPress. Ele permite a conferência, ajuste de valores (taxas/descontos) e o registro de pagamentos parciais ou totais, suportando operações unitárias ou em lote (múltiplos pedidos simultâneos).</p>
@@ -3315,6 +3315,8 @@ function sunday_processar_post_acerto_diaadia( $usuario_atual ) {
 function sunday_processar_post_venda_direta_diaadia( $usuario_atual ) {
     if ( isset( $_POST['salvar_venda_direta_loja'] ) && check_admin_referer( 'venda_direta_loja_action', 'venda_direta_loja_nonce' ) ) {
         $GLOBALS['sunday_processando_acerto_financeiro'] = true;
+        $visao_global  = sunday_usuario_tem_visao_global_financeiro( $usuario_atual );
+        $area_restrita = sunday_obter_area_restrita_usuario( $usuario_atual );
 
         $cliente_nome   = sanitize_text_field( wp_unslash( $_POST['cliente_nome'] ?? '' ) );
         $vendedor_nome  = sanitize_text_field( wp_unslash( $_POST['vendedor_nome'] ?? '' ) );
@@ -3681,7 +3683,7 @@ add_action( 'admin_init', function() {
         } else {
             sunday_executar_handler_prg( function() use ( $u_prg ) { return sunday_processar_post_acerto_diaadia( $u_prg ); } );
         }
-    } elseif ( $page_prg === 'financeiro-venda-direta' && isset( $_POST['salvar_venda_direta_loja'] ) ) {
+    } elseif ( $page_prg === 'financeiro-loja-venda-direta' && isset( $_POST['salvar_venda_direta_loja'] ) ) {
         if ( ! current_user_can( 'edit_shop_orders' ) ) {
             wp_die( __( 'Acesso negado', 'woocommerce' ) );
         }
@@ -3691,7 +3693,7 @@ add_action( 'admin_init', function() {
         }
         $GLOBALS['sunday_prg_handled'] = true;
         sunday_executar_handler_prg( function() use ( $u_prg ) { return sunday_processar_post_venda_direta_diaadia( $u_prg ); } );
-    } elseif ( $page_prg === 'financeiro-retificar-pagamento' && isset( $_POST['confirmar_retificacao_pagamento'] ) ) {
+    } elseif ( $page_prg === 'financeiro-loja-retificar' && isset( $_POST['confirmar_retificacao_pagamento'] ) ) {
         if ( ! current_user_can( 'edit_shop_orders' ) ) {
             wp_die( 'Acesso negado.' );
         }
